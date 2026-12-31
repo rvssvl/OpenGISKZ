@@ -42,3 +42,13 @@ cd frontend && npm install && cd ..
    - Никаких кодов домофонов и персональных данных.
    - Не коммитьте `.env`, `.db`, загруженные медиафайлы.
 4. Лицензирование: весь код принимается под **MIT License** ([LICENSE](LICENSE)), геоданные — под **ODbL 1.0 / CC0** ([OPEN_DATA.md](OPEN_DATA.md)).
+
+## Активация GitHub Actions CI (для мейнтейнера)
+
+Готовый workflow лежит в [`docs/ci.yml`](docs/ci.yml). Чтобы активировать его в GitHub Actions (требуется `workflow`-скоуп GitHub токена):
+
+```bash
+gh auth refresh -s workflow
+mkdir -p .github/workflows && mv docs/ci.yml .github/workflows/ci.yml
+git add -A && git commit -m "ci: enable GitHub Actions workflow" && git push
+```
