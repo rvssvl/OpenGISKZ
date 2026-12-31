@@ -309,3 +309,77 @@ def test_passport_version_history_duplicate_and_rollback() -> None:
     assert "откат" in rb.json()["meta"]["contributor"]
 
 
+def test_last_mile_door_to_door_routing() -> None:
+    # Seed a drop-off point + barrier on ЖК Алматы (Достык, 10)
+    client.post(
+        "/api/last-mile",
+        json={
+            "kind": "dropoff",
+            "lat": 51.12655,
+            "lon": 71.42282,
+            "osm_id": "way/230400884",
+            "ref": "Карман со стороны Достык",
+            "access": "delivery_ok",
+            "side": "street",
+            "note": "Удобная высадка без шлагбаума",
+            "contributor": "Route Tester",
+        },
+    )
+    client.post(
+        "/api/last-mile",
+        json={
+            "kind": "barrier",
+            "lat": 51.12648,
+            "lon": 71.42235,
+            "osm_id": "way/230400884",
+            "ref": "Шлагбаум ЖК Алматы",
+            "access": "private",
+            "side": "courtyard",
+            "note": "Закрыт для чужих авто",
+            "contributor": "Route Tester",
+        },
+    )
+
+    # 1. Car-to-door route from Kazmedia to ЖК Алматы, подъезд 2
+    res = client.get(
+        "/api/route",
+        params={
+            "start_lat": 51.1314,
+            "start_lon": 71.4197,
+            "target_osm_id": "way/230400884",
+            "entrance_ref": "2",
+            "mode": "car_to_door",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["mode"] == "car_to_door"
+    assert data["drive_geojson"]["type"] == "LineString"
+    assert len(data["drive_geojson"]["coordinates"]) >= 2
+    assert data["walk_geojson"]["type"] == "LineString"
+    assert len(data["walk_geojson"]["coordinates"]) >= 2
+    assert data["summary"]["drive_distance_m"] > 100
+    assert data["summary"]["walk_distance_m"] >= 10
+    assert data["target"]["entrance_ref"] == "2"
+    assert len(data["warnings"]) >= 1
+    assert len(data["tips"]) >= 1
+
+    # 2. Pure pedestrian courier mode
+    foot_res = client.get(
+        "/api/route",
+        params={
+            "start_lat": 51.1276,
+            "start_lon": 71.4252,
+            "target_osm_id": "way/230400884",
+            "entrance_ref": "2",
+            "mode": "foot",
+        },
+    )
+    assert foot_res.status_code == 200
+    fdata = foot_res.json()
+    assert fdata["mode"] == "foot"
+    assert fdata["drive_geojson"] is None
+    assert fdata["summary"]["walk_distance_m"] > 50
+
+
+

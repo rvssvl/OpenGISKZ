@@ -26,6 +26,9 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Open routing engine (OSRM public demo by default; swap to local OSRM/Valhalla in production)
+    osrm_base_url: str = "https://router.project-osrm.org"
+
     # Security, anti-spam & wallet protection
     max_upload_mb: int = 30
     max_video_duration_sec: int = 35

@@ -27,6 +27,7 @@ from .schemas import (
     PendingSubmission,
     ValidationReport,
 )
+from .routing import compute_last_mile_route
 from .security import guard
 from .storage import store, utc_now_iso
 from .validator import VALIDATOR_VERSION, evaluate_submission
@@ -280,6 +281,31 @@ def search_places(
     limit: int = Query(default=10, ge=1, le=25),
 ) -> dict[str, Any]:
     return {"query": q, "results": store.search_places(q, limit=limit)}
+
+
+@app.get("/api/route")
+async def route_to_door(
+    start_lat: float = Query(..., ge=-90, le=90),
+    start_lon: float = Query(..., ge=-180, le=180),
+    target_osm_id: str | None = Query(default=None),
+    entrance_ref: str | None = Query(default=None),
+    end_lat: float | None = Query(default=None, ge=-90, le=90),
+    end_lon: float | None = Query(default=None, ge=-180, le=180),
+    mode: str = Query(default="car_to_door", pattern="^(car_to_door|foot)$"),
+) -> dict[str, Any]:
+    try:
+        return await compute_last_mile_route(
+            store,
+            start_lat=start_lat,
+            start_lon=start_lon,
+            target_osm_id=target_osm_id,
+            entrance_ref=entrance_ref,
+            end_lat=end_lat,
+            end_lon=end_lon,
+            mode=mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/last-mile", response_model=list[LastMilePoint])

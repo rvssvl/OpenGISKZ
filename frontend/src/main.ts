@@ -7,6 +7,7 @@ import {
   fetchBuildings,
   fetchChangelog,
   fetchHealth,
+  fetchLastMileRoute,
   fetchLayer,
   fetchStats,
   searchPlaces,
@@ -19,6 +20,7 @@ import type {
   BuildingsGeoJSON,
   LastMileKind,
   LastMilePoint,
+  RouteResponse,
   SearchResultItem,
 } from "./types";
 
@@ -37,8 +39,22 @@ const buildingsIndex = new Map<string, BuildingFeature>();
 let viewMode: "before" | "after" = "after";
 let selectedOsmId: string | null = null;
 let userMarker: maplibregl.Marker | null = null;
+let userCoords: [number, number] | null = null;
 let searchMarker: maplibregl.Marker | null = null;
 let draftPinMarker: maplibregl.Marker | null = null;
+
+// Door-to-door routing state
+let routeOriginPickMode = false;
+let routeOrigin: [number, number] = [71.4197, 51.1314]; // Default Left Bank start (Kazmedia / Konaeva)
+let routeMode: "car_to_door" | "foot" = "car_to_door";
+let activeRouteTarget: { osmId?: string | null; entranceRef?: string | null; endCoord?: [number, number] | null } | null = null;
+const routeMarkers: maplibregl.Marker[] = [];
+
+const routeCard = document.getElementById("route-card")!;
+const routeEngineBadge = document.getElementById("route-engine-badge")!;
+const routeTitleEl = document.getElementById("route-title")!;
+const routeStatsEl = document.getElementById("route-stats")!;
+const routeNotesEl = document.getElementById("route-notes")!;
 
 // Last-mile 2-tap pin placer state
 let pinPickMode = false;
@@ -127,6 +143,8 @@ const capture = new CaptureController({
 });
 
 function showUserMarker(lon: number, lat: number): void {
+  userCoords = [lon, lat];
+  routeOrigin = [lon, lat];
   if (!userMarker) {
     const el = document.createElement("div");
     el.className = "user-gps-dot";
@@ -297,10 +315,24 @@ function renderInspector(props: BuildingProps): void {
       </div>
 
       <div class="insp-actions">
-        <button id="insp-add-pin-btn" class="btn-primary" type="button">📍 + Отметить подъезд / шлагбаум / высадку</button>
+        <button id="insp-route-btn" class="btn-primary" type="button">🧭 Маршрут до подъезда</button>
+        ${
+          exactPts.some((pt) => pt.kind === "entrance")
+            ? `<div class="pill-wrap">${exactPts
+                .filter((pt) => pt.kind === "entrance")
+                .map(
+                  (pt) =>
+                    `<button class="btn-secondary btn-sm insp-ent-route" data-ref="${esc(
+                      pt.ref
+                    )}" type="button">🧭 → Подъезд ${esc(pt.ref)}</button>`
+                )
+                .join("")}</div>`
+            : ""
+        }
+        <button id="insp-add-pin-btn" class="btn-secondary" type="button">📍 + Отметить подъезд / шлагбаум / высадку</button>
         ${
           p.meta.card_url
-            ? `<button id="insp-open-card" class="btn-secondary" type="button">Карточка «Было → Стало»</button>`
+            ? `<button id="insp-open-card" class="btn-ghost" type="button">Карточка «Было → Стало»</button>`
             : ""
         }
         <button id="insp-update-btn" class="btn-ghost" type="button">🎥 Обновить 3D-фасад (15 сек)</button>
@@ -331,12 +363,21 @@ function renderInspector(props: BuildingProps): void {
         <div class="stat-card"><span>ID</span><strong>${esc(props.osm_id)}</strong></div>
       </div>
       <div class="insp-actions">
-        <button id="insp-add-pin-btn" class="btn-primary" type="button">📍 + Отметить подъезд / шлагбаум</button>
-        <button id="insp-update-btn" class="btn-secondary" type="button">🎥 Оцифровать 3D-фасад (15 сек)</button>
+        <button id="insp-route-btn" class="btn-primary" type="button">🧭 Маршрут до дома</button>
+        <button id="insp-add-pin-btn" class="btn-secondary" type="button">📍 + Отметить подъезд / шлагбаум</button>
+        <button id="insp-update-btn" class="btn-ghost" type="button">🎥 Оцифровать 3D-фасад (15 сек)</button>
       </div>
     `;
   }
 
+  document.getElementById("insp-route-btn")?.addEventListener("click", () => {
+    void buildAndDrawRoute({ osmId: props.osm_id });
+  });
+  document.querySelectorAll<HTMLButtonElement>(".insp-ent-route").forEach((b) => {
+    b.addEventListener("click", () => {
+      void buildAndDrawRoute({ osmId: props.osm_id, entranceRef: b.dataset.ref || null });
+    });
+  });
   document.getElementById("insp-add-pin-btn")?.addEventListener("click", () => {
     openPinDrawer(props.osm_id);
   });
@@ -442,6 +483,9 @@ function wirePinControls(): void {
     if (pinPickMode) {
       setPinPickMode(false);
       pinDrawer.classList.remove("hidden");
+    }
+    if (routeOriginPickMode) {
+      setRouteOriginPickMode(false);
     }
   });
 
@@ -549,6 +593,12 @@ function wireSearch(): void {
         map.flyTo({ center: [lon, lat], zoom: 17.8, pitch: 52, duration: 850 });
         if (item.type === "building" && item.osm_id) {
           selectBuildingById(item.osm_id, false, true);
+          if (item.matched_entrance?.ref) {
+            void buildAndDrawRoute({
+              osmId: item.osm_id,
+              entranceRef: item.matched_entrance.ref,
+            });
+          }
         }
       });
       box.appendChild(row);
@@ -577,6 +627,172 @@ function wireSearch(): void {
     if (!(ev.target as HTMLElement).closest(".search-wrap")) {
       box.classList.add("hidden");
     }
+  });
+}
+
+/* ---------- Door-to-Door Last-Mile Routing ---------- */
+
+function clearRoute(): void {
+  activeRouteTarget = null;
+  routeCard.classList.add("hidden");
+  while (routeMarkers.length) {
+    routeMarkers.pop()?.remove();
+  }
+  const emptyFc: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+  if (map?.getSource("route-drive")) {
+    (map.getSource("route-drive") as maplibregl.GeoJSONSource).setData(emptyFc);
+  }
+  if (map?.getSource("route-walk")) {
+    (map.getSource("route-walk") as maplibregl.GeoJSONSource).setData(emptyFc);
+  }
+}
+
+function setRouteOriginPickMode(active: boolean): void {
+  routeOriginPickMode = active;
+  if (active) {
+    capture.setPickMode(false);
+    setPinPickMode(false);
+    pickToastText.textContent = "Кликни на карте, откуда построить маршрут (точка А)";
+  }
+  pickToast.classList.toggle("hidden", !active);
+  map.getCanvas().style.cursor = active ? "crosshair" : "";
+}
+
+function formatDist(m: number): string {
+  return m >= 1000 ? `${(m / 1000).toFixed(2)} км` : `${Math.round(m)} м`;
+}
+
+function formatDur(s: number): string {
+  if (s < 60) return `${Math.max(10, Math.round(s))} сек`;
+  const mins = Math.round(s / 60);
+  return `${mins} мин`;
+}
+
+function addRoutePin(coord: [number, number], label: string, cls: string): void {
+  const el = document.createElement("div");
+  el.className = `route-pin ${cls}`;
+  el.textContent = label;
+  const m = new maplibregl.Marker({ element: el }).setLngLat(coord).addTo(map);
+  routeMarkers.push(m);
+}
+
+async function buildAndDrawRoute(target: {
+  osmId?: string | null;
+  entranceRef?: string | null;
+  endCoord?: [number, number] | null;
+}): Promise<void> {
+  activeRouteTarget = target;
+  const origin = userCoords || routeOrigin;
+  routeCard.classList.remove("hidden");
+  routeTitleEl.textContent = "Строим маршрут...";
+  routeStatsEl.innerHTML = `<span class="muted">Считаем дорогу (OSRM) + пеший проход по двору (OSM)...</span>`;
+  routeNotesEl.innerHTML = "";
+
+  try {
+    const res: RouteResponse = await fetchLastMileRoute({
+      start_lat: origin[1],
+      start_lon: origin[0],
+      target_osm_id: target.osmId || undefined,
+      entrance_ref: target.entranceRef || undefined,
+      end_lat: target.endCoord ? target.endCoord[1] : undefined,
+      end_lon: target.endCoord ? target.endCoord[0] : undefined,
+      mode: routeMode,
+    });
+
+    // Render GeoJSON lines
+    const driveFc: GeoJSON.FeatureCollection = res.drive_geojson
+      ? {
+          type: "FeatureCollection",
+          features: [{ type: "Feature", properties: {}, geometry: res.drive_geojson }],
+        }
+      : { type: "FeatureCollection", features: [] };
+
+    const walkFc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry: res.walk_geojson }],
+    };
+
+    (map.getSource("route-drive") as maplibregl.GeoJSONSource)?.setData(driveFc);
+    (map.getSource("route-walk") as maplibregl.GeoJSONSource)?.setData(walkFc);
+
+    // Markers: Start (A), Drop-off (🚕), Entrance Door (🚪)
+    while (routeMarkers.length) routeMarkers.pop()?.remove();
+    addRoutePin(origin, "А", "route-pin-start");
+    if (res.target.dropoff_coord) {
+      addRoutePin(res.target.dropoff_coord, "🚕", "route-pin-dropoff");
+    }
+    addRoutePin(
+      res.target.door_coord,
+      res.target.entrance_ref ? `П${res.target.entrance_ref}` : "🚪",
+      "route-pin-door"
+    );
+
+    // Fit map cleanly around full route
+    const allCoords: [number, number][] = [origin, res.target.door_coord];
+    if (res.drive_geojson) {
+      for (const c of res.drive_geojson.coordinates) allCoords.push([c[0], c[1]]);
+    }
+    for (const c of res.walk_geojson.coordinates) allCoords.push([c[0], c[1]]);
+    const bounds = allCoords.reduce(
+      (b, c) => b.extend(c),
+      new maplibregl.LngLatBounds(allCoords[0], allCoords[0])
+    );
+    map.fitBounds(bounds, { padding: { top: 130, bottom: 130, left: 70, right: 440 }, pitch: 52, duration: 900 });
+
+    // Render HUD summary
+    const entLabel = res.target.entrance_ref
+      ? ` · Подъезд ${res.target.entrance_ref}${res.target.flats ? ` (кв. ${res.target.flats})` : ""}`
+      : "";
+    routeEngineBadge.textContent =
+      res.engine === "osrm+local_osm_walkway"
+        ? "OSRM (авто) + OSM дворы (пешком)"
+        : "Локальный граф OSM (дворы и тротуары)";
+    routeTitleEl.textContent = `${res.target.title}${entLabel}`;
+
+    if (res.mode === "car_to_door") {
+      routeStatsEl.innerHTML = `
+        <div class="route-pill route-pill-drive">🚗 Авто до высадки: <strong>${formatDist(
+          res.summary.drive_distance_m
+        )} · ~${formatDur(res.summary.drive_duration_s)}</strong></div>
+        <div class="route-pill route-pill-walk">🚶 Пешком до двери: <strong>${formatDist(
+          res.summary.walk_distance_m
+        )} · ~${formatDur(res.summary.walk_duration_s)}</strong></div>
+      `;
+    } else {
+      routeStatsEl.innerHTML = `
+        <div class="route-pill route-pill-walk">🚶 Пеший маршрут по тротуарам: <strong>${formatDist(
+          res.summary.walk_distance_m
+        )} · ~${formatDur(res.summary.walk_duration_s)}</strong></div>
+      `;
+    }
+
+    const notesHtml = [
+      ...res.warnings.map((w) => `<div class="warn-row">${esc(w)}</div>`),
+      ...res.tips.map((t) => `<div class="dropoff-note">${esc(t)}</div>`),
+    ].join("");
+    routeNotesEl.innerHTML = notesHtml;
+  } catch (err) {
+    routeTitleEl.textContent = "Не удалось построить маршрут";
+    routeStatsEl.innerHTML = `<span class="muted">${esc(String(err))}</span>`;
+  }
+}
+
+function wireRouteControls(): void {
+  document.getElementById("close-route-btn")?.addEventListener("click", () => clearRoute());
+  document.getElementById("route-mode-car")?.addEventListener("click", () => {
+    routeMode = "car_to_door";
+    document.getElementById("route-mode-car")?.classList.add("active");
+    document.getElementById("route-mode-foot")?.classList.remove("active");
+    if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
+  });
+  document.getElementById("route-mode-foot")?.addEventListener("click", () => {
+    routeMode = "foot";
+    document.getElementById("route-mode-foot")?.classList.add("active");
+    document.getElementById("route-mode-car")?.classList.remove("active");
+    if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
+  });
+  document.getElementById("route-pick-origin")?.addEventListener("click", () => {
+    setRouteOriginPickMode(true);
   });
 }
 
@@ -670,6 +886,8 @@ function addMapLayers(
   map.addSource("barriers", { type: "geojson", data: barriers });
   map.addSource("last_mile", { type: "geojson", data: lastMile });
   map.addSource("pois", { type: "geojson", data: pois });
+  map.addSource("route-drive", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  map.addSource("route-walk", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
 
   // 0. Last-mile courtyard driveways & pedestrian walkways (drawn under buildings)
   map.addLayer({
@@ -860,6 +1078,42 @@ function addMapLayers(
     },
   });
 
+  // 11. Active Door-to-Door Route: Car leg (solid sky glow) + Pedestrian tail (dashed emerald)
+  map.addLayer({
+    id: "route-drive-casing",
+    type: "line",
+    source: "route-drive",
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": "#0369A1",
+      "line-width": 9,
+      "line-opacity": 0.45,
+    },
+  });
+  map.addLayer({
+    id: "route-drive-line",
+    type: "line",
+    source: "route-drive",
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": "#38BDF8",
+      "line-width": 4.5,
+      "line-opacity": 0.96,
+    },
+  });
+  map.addLayer({
+    id: "route-walk-line",
+    type: "line",
+    source: "route-walk",
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": "#34D399",
+      "line-width": 4,
+      "line-dasharray": [1.5, 1.8],
+      "line-opacity": 0.98,
+    },
+  });
+
   const interactiveLayers = [
     "buildings-facade-3d",
     "buildings-roof-cap",
@@ -888,6 +1142,15 @@ function addMapLayers(
   }
 
   map.on("click", (ev) => {
+    // Mode 0: Picking custom route origin ("Откуда")
+    if (routeOriginPickMode) {
+      routeOrigin = [ev.lngLat.lng, ev.lngLat.lat];
+      userCoords = null;
+      setRouteOriginPickMode(false);
+      if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
+      return;
+    }
+
     // Mode 1: Placing exact last-mile point (anywhere: wall, driveway, gate, arch)
     if (pinPickMode) {
       const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
@@ -1055,6 +1318,7 @@ function bootstrap(): void {
   wirePinControls();
   wireSearch();
   wireOpenDataModal();
+  wireRouteControls();
 
   map.on("load", () => {
     void reloadAllData().catch((err) => {

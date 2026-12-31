@@ -159,6 +159,32 @@ export interface ChangelogEntry {
   created_at: string;
 }
 
+export interface RouteResponse {
+  mode: "car_to_door" | "foot";
+  engine: string;
+  target: {
+    osm_id?: string | null;
+    title: string;
+    address: string;
+    entrance_ref?: string | null;
+    flats?: string | null;
+    door_coord: [number, number];
+    dropoff_coord?: [number, number] | null;
+  };
+  summary: {
+    total_distance_m: number;
+    total_duration_s: number;
+    drive_distance_m: number;
+    drive_duration_s: number;
+    walk_distance_m: number;
+    walk_duration_s: number;
+  };
+  drive_geojson: GeoJSON.LineString | null;
+  walk_geojson: GeoJSON.LineString;
+  warnings: string[];
+  tips: string[];
+}
+
 export interface BuildingFeature {
   type: "Feature";
   id: string;

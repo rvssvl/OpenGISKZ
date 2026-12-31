@@ -5,6 +5,7 @@ import type {
   LastMileKind,
   LastMilePoint,
   NearestCandidate,
+  RouteResponse,
   SearchResultItem,
   StatsResponse,
 } from "./types";
@@ -79,6 +80,27 @@ export async function createLastMilePoint(payload: {
 
 export async function fetchChangelog(): Promise<ChangelogEntry[]> {
   return jsonOrThrow(await fetch(`${API_BASE}/changelog?limit=30`));
+}
+
+export async function fetchLastMileRoute(params: {
+  start_lat: number;
+  start_lon: number;
+  target_osm_id?: string | null;
+  entrance_ref?: string | null;
+  end_lat?: number | null;
+  end_lon?: number | null;
+  mode?: "car_to_door" | "foot";
+}): Promise<RouteResponse> {
+  const qs = new URLSearchParams({
+    start_lat: String(params.start_lat),
+    start_lon: String(params.start_lon),
+    mode: params.mode || "car_to_door",
+  });
+  if (params.target_osm_id) qs.set("target_osm_id", params.target_osm_id);
+  if (params.entrance_ref) qs.set("entrance_ref", params.entrance_ref);
+  if (params.end_lat !== undefined && params.end_lat !== null) qs.set("end_lat", String(params.end_lat));
+  if (params.end_lon !== undefined && params.end_lon !== null) qs.set("end_lon", String(params.end_lon));
+  return jsonOrThrow(await fetch(`${API_BASE}/route?${qs.toString()}`));
 }
 
 export async function fetchNearestBuildings(

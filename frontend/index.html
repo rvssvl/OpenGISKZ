@@ -82,6 +82,26 @@
         <button class="quick-btn" data-fly="way/230401355">ЖК Тулпар</button>
       </nav>
 
+      <!-- Active Door-to-Door Route Card -->
+      <section id="route-card" class="route-card hidden" aria-label="Маршрут до двери">
+        <div class="route-card-head">
+          <div>
+            <div class="status-pill status-live" id="route-engine-badge">OSRM + OSM дворы</div>
+            <h3 id="route-title">Маршрут до подъезда</h3>
+          </div>
+          <button id="close-route-btn" class="icon-btn" type="button" aria-label="Скрыть маршрут">✕</button>
+        </div>
+        <div class="route-mode-row">
+          <div class="segmented">
+            <button id="route-mode-car" class="seg-btn active" type="button">🚗 Авто + пешком</button>
+            <button id="route-mode-foot" class="seg-btn" type="button">🚶 Пеший курьер</button>
+          </div>
+          <button id="route-pick-origin" class="btn-ghost btn-sm" type="button">📍 Точка «Откуда»</button>
+        </div>
+        <div id="route-stats" class="route-stats"></div>
+        <div id="route-notes" class="route-notes"></div>
+      </section>
+
       <!-- Bottom Action Dock -->
       <div class="cta-dock">
         <button id="open-pin-btn" class="cta-pin" type="button">
