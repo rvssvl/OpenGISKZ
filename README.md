@@ -1,5 +1,9 @@
 # OpenGISKZ
 
+[![CI](https://github.com/rvssvl/OpenGISKZ/actions/workflows/ci.yml/badge.svg)](https://github.com/rvssvl/OpenGISKZ/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/Code-MIT-10B981.svg)](LICENSE)
+[![Data: ODbL 1.0](https://img.shields.io/badge/Data-ODbL%201.0%20%2F%20CC0-38BDF8.svg)](OPEN_DATA.md)
+
 Открытая самопополняемая 3D-карта городов Казахстана (пилот — **Астана, Левый берег 2×2 км**) на чистых открытых данных (**OpenStreetMap + Overture Maps**), с 15-секундной оцифровкой домов по видео или фото прямо на месте.
 
 ## Что уже собрано в MVP
@@ -48,6 +52,8 @@ chmod +x scripts/dev.sh
 
 ## Документы
 
+- [Гайд для ИИ-агентов и архитектура репозитория (`AGENTS.md`)](AGENTS.md)
+- [Как внести вклад (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Дорожная карта (`ROADMAP.md`)](ROADMAP.md) · [Безопасность (`SECURITY.md`)](SECURITY.md)
 - [Принципы открытых данных, лицензии (ODbL / CC0 / MIT) и финансовая нейтральность](OPEN_DATA.md)
 - [Безопасный изолированный деплой (Docker + Cloudflare Tunnel + анти-фейк валидатор)](docs/DEPLOY.md)
 - [План MVP, исследование данных Астаны, пайплайн и контент-план](docs/PLAN.md)

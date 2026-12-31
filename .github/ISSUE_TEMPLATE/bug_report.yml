@@ -1,0 +1,27 @@
+name: Bug Report
+description: Сообщить об ошибке на карте, в роутере или в ИИ-воркере
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание ошибки
+      description: Что произошло и что ожидалось?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Открыть ...
+        2. Нажать ...
+        3. Увидеть ошибку ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи / скриншот / среда (ОС, браузер, телефон)
+      description: Прикрепите вывод консоли или бэкенда (без личных ключей и .env!).

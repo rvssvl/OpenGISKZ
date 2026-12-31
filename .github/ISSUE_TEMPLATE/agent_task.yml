@@ -1,0 +1,36 @@
+name: Feature / Agent-Ready Task
+description: Предложить фичу или описать атомарную задачу (подходит для людей и ИИ-агентов)
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Цель задачи
+      description: Что именно нужно сделать и какую пользу это принесёт жителям, курьерам или такси?
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Предполагаемые затрагиваемые файлы / модули
+      placeholder: |
+        - backend/app/...
+        - frontend/src/...
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Критерии приёмки (Definition of Done)
+      description: Чёткий чек-лист, по которому можно проверить готовность задачи.
+      placeholder: |
+        - [ ] Реализована основная логика
+        - [ ] Добавлены автотесты в backend/tests/test_api.py
+        - [ ] Экспорт /api/export/geojson и /api/export/osm-change не сломан
+        - [ ] Обновлена документация при необходимости
+    validations:
+      required: true
+  - type: input
+    id: verify
+    attributes:
+      label: Команды проверки
+      value: "cd backend && PYTHONPATH=. .venv/bin/pytest -v && cd ../frontend && npm run build"
