@@ -1,0 +1,1067 @@
+import maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import "./style.css";
+
+import {
+  createLastMilePoint,
+  fetchBuildings,
+  fetchChangelog,
+  fetchHealth,
+  fetchLayer,
+  fetchStats,
+  searchPlaces,
+} from "./api";
+import { CaptureController } from "./capture";
+import { prepareProceduralBuildings } from "./procedural3d";
+import type {
+  BuildingFeature,
+  BuildingProps,
+  BuildingsGeoJSON,
+  LastMileKind,
+  LastMilePoint,
+  SearchResultItem,
+} from "./types";
+
+const ASTANA_CENTER: [number, number] = [71.4258, 51.1278];
+const SHOWCASE_BOUNDS: [[number, number], [number, number]] = [
+  [71.416, 51.119],
+  [71.445, 51.137],
+];
+
+// 100% open-source, keyless vector basemap powered by OpenFreeMap + OpenStreetMap
+const DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
+
+let map: maplibregl.Map;
+let buildingsData: BuildingsGeoJSON | null = null;
+const buildingsIndex = new Map<string, BuildingFeature>();
+let viewMode: "before" | "after" = "after";
+let selectedOsmId: string | null = null;
+let userMarker: maplibregl.Marker | null = null;
+let searchMarker: maplibregl.Marker | null = null;
+let draftPinMarker: maplibregl.Marker | null = null;
+
+// Last-mile 2-tap pin placer state
+let pinPickMode = false;
+let pinKind: LastMileKind = "entrance";
+let pinCoord: { lat: number; lon: number; osmId?: string | null } | null = null;
+
+const layerState: Record<"ways" | "entrances" | "barriers" | "last_mile" | "pois", boolean> = {
+  ways: true,
+  entrances: true,
+  barriers: true,
+  last_mile: true,
+  pois: true,
+};
+
+const inspectorEl = document.getElementById("inspector-panel")!;
+const inspBadge = document.getElementById("insp-status-badge")!;
+const inspTitle = document.getElementById("insp-title")!;
+const inspSubtitle = document.getElementById("insp-subtitle")!;
+const inspBody = document.getElementById("insp-body")!;
+
+const pinDrawer = document.getElementById("pin-drawer")!;
+const pinCoordDisplay = document.getElementById("pin-coord-display")!;
+const pinRefLabel = document.getElementById("pin-ref-label")!;
+const pinRefInput = document.getElementById("pin-ref-input") as HTMLInputElement;
+const pinFlatsWrap = document.getElementById("pin-flats-wrap")!;
+const pinFlatsInput = document.getElementById("pin-flats-input") as HTMLInputElement;
+const pinAccessSelect = document.getElementById("pin-access-select") as HTMLSelectElement;
+const pinSideSelect = document.getElementById("pin-side-select") as HTMLSelectElement;
+const pinNoteInput = document.getElementById("pin-note-input") as HTMLInputElement;
+const pinContributorInput = document.getElementById("pin-contributor-input") as HTMLInputElement;
+const submitPinBtn = document.getElementById("submit-pin-btn") as HTMLButtonElement;
+const pinStatusMsg = document.getElementById("pin-status-msg")!;
+
+const pickToast = document.getElementById("pick-toast")!;
+const pickToastText = document.getElementById("pick-toast-text")!;
+
+const openDataModal = document.getElementById("open-data-modal")!;
+const changelogList = document.getElementById("changelog-list")!;
+
+const cardModal = document.getElementById("card-modal")!;
+const cardModalImg = document.getElementById("card-modal-img") as HTMLImageElement;
+const cardDownloadLink = document.getElementById("card-download-link") as HTMLAnchorElement;
+
+function openCardModal(url: string): void {
+  cardModalImg.src = url;
+  cardDownloadLink.href = url;
+  cardModal.classList.remove("hidden");
+}
+
+document.getElementById("close-card-modal")?.addEventListener("click", () => {
+  cardModal.classList.add("hidden");
+});
+cardModal.addEventListener("click", (ev) => {
+  if (ev.target === cardModal) cardModal.classList.add("hidden");
+});
+
+document.getElementById("close-inspector-btn")?.addEventListener("click", () => {
+  inspectorEl.classList.add("hidden");
+  setSelectedHighlight(null);
+});
+
+const capture = new CaptureController({
+  onSelectBuilding: (osmId, fly) => {
+    selectBuildingById(osmId, Boolean(fly), false);
+  },
+  onUserLocation: (lon, lat) => {
+    showUserMarker(lon, lat);
+    map.flyTo({ center: [lon, lat], zoom: 17.2, pitch: 58, duration: 900 });
+  },
+  onPickModeChange: (active) => {
+    if (active) {
+      pinPickMode = false;
+      pinDrawer.classList.add("hidden");
+      pickToastText.textContent = "Кликни по нужному дому на карте, чтобы привязать 3D-съёмку";
+    }
+    map.getCanvas().style.cursor = active ? "crosshair" : "";
+  },
+  onCaptureDone: async (job) => {
+    await reloadAllData();
+    setViewMode("after");
+    if (job.osm_id) {
+      selectBuildingById(job.osm_id, true, false);
+    }
+  },
+  onOpenCardModal: openCardModal,
+});
+
+function showUserMarker(lon: number, lat: number): void {
+  if (!userMarker) {
+    const el = document.createElement("div");
+    el.className = "user-gps-dot";
+    userMarker = new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+  } else {
+    userMarker.setLngLat([lon, lat]);
+  }
+}
+
+function esc(s: string): string {
+  return String(s).replace(/[&<>"']/g, (ch) => {
+    const m: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return m[ch] || ch;
+  });
+}
+
+function setSelectedHighlight(osmId: string | null): void {
+  selectedOsmId = osmId;
+  if (!map || !map.getLayer("buildings-selected-outline")) return;
+  const filter: maplibregl.FilterSpecification = osmId
+    ? ["==", ["get", "osm_id"], osmId]
+    : ["==", ["get", "osm_id"], "__none__"];
+  map.setFilter("buildings-selected-outline", filter);
+}
+
+function setViewMode(mode: "before" | "after"): void {
+  viewMode = mode;
+  document.getElementById("mode-before")?.classList.toggle("active", mode === "before");
+  document.getElementById("mode-after")?.classList.toggle("active", mode === "after");
+
+  if (!map || !map.getLayer("buildings-osm-grey")) return;
+  const isAfter = mode === "after";
+
+  map.setFilter(
+    "buildings-osm-grey",
+    isAfter ? ["!=", ["get", "is_digitized"], true] : ["all"]
+  );
+  map.setLayoutProperty("buildings-ground-floor", "visibility", isAfter ? "visible" : "none");
+  map.setLayoutProperty("buildings-facade-3d", "visibility", isAfter ? "visible" : "none");
+  map.setLayoutProperty("buildings-roof-cap", "visibility", isAfter ? "visible" : "none");
+  map.setLayoutProperty("buildings-digitized-glow", "visibility", isAfter ? "visible" : "none");
+}
+
+function formatLastMileKind(kind: LastMileKind): string {
+  const mapRu: Record<LastMileKind, string> = {
+    entrance: "🚪 Подъезд",
+    barrier: "🚧 Шлагбаум",
+    dropoff: "🚕 Высадка авто",
+    passage: "🚶 Калитка / проход",
+    business_entry: "🏪 Вход в бизнес",
+  };
+  return mapRu[kind] || kind;
+}
+
+function formatAccessRu(access: LastMilePoint["access"]): string {
+  const m: Record<LastMilePoint["access"], string> = {
+    yes: "свободно",
+    delivery_ok: "такси/доставка ок",
+    customers: "клиентам",
+    private: "закрыто",
+    no_cars: "двор без машин",
+  };
+  return m[access] || access;
+}
+
+function renderInspector(props: BuildingProps): void {
+  inspectorEl.classList.remove("hidden");
+  inspTitle.textContent = props.display_name || props.osm_id;
+  inspSubtitle.textContent = props.address || `OSM ${props.osm_id}`;
+
+  const exactPts = props.last_mile_points || [];
+  const exactPointsHtml = exactPts.length
+    ? `
+      <div class="insp-block">
+        <h4>Точные точки «последней мили» (${exactPts.length})</h4>
+        <div class="lm-list">
+          ${exactPts
+            .map(
+              (pt) => `
+              <div class="lm-row">
+                <div>
+                  <strong>${formatLastMileKind(pt.kind)} ${esc(pt.ref || "")}</strong>
+                  ${pt.flats ? `<span class="muted"> · кв. ${esc(pt.flats)}</span>` : ""}
+                  ${pt.note ? `<div class="muted">${esc(pt.note)}</div>` : ""}
+                </div>
+                <span class="lm-access">${formatAccessRu(pt.access)}</span>
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  if (props.is_digitized && props.passport) {
+    const p = props.passport;
+    inspBadge.textContent = "ОЦИФРОВАН · 3D + ЛОГИСТИКА";
+    inspBadge.className = "status-pill status-live";
+
+    const entrancesHtml = p.logistics.entrances.length
+      ? p.logistics.entrances
+          .map(
+            (e) =>
+              `<span class="pill-item">П${esc(e.number)} (${esc(e.side)}${
+                e.has_ramp ? " · пандус" : ""
+              })</span>`
+          )
+          .join("")
+      : `<span class="muted">Пока не отмечены</span>`;
+
+    const signageHtml = p.ground_floor.signage.length
+      ? p.ground_floor.signage
+          .map(
+            (s) =>
+              `<div class="sign-row"><strong>${esc(s.name)}</strong><span class="muted">${esc(
+                s.category
+              )} · ${s.floor} эт.</span></div>`
+          )
+          .join("")
+      : `<span class="muted">${
+          p.ground_floor.has_commercial ? "Коммерческий 1-й этаж (вывески уточняются)" : "Жилой 1-й этаж"
+        }</span>`;
+
+    const barriersHtml = p.logistics.barriers.length
+      ? p.logistics.barriers
+          .map((b) => `<div class="warn-row">🚧 ${esc(b.kind)} · ${esc(b.note || b.access)}</div>`)
+          .join("")
+      : "";
+
+    inspBody.innerHTML = `
+      ${
+        p.meta.preview_url
+          ? `<img class="preview-thumb" src="${p.meta.preview_url}" alt="Заблюренный кадр фасада" />`
+          : ""
+      }
+      ${p.meta.summary_ru ? `<p class="summary-text">${esc(p.meta.summary_ru)}</p>` : ""}
+
+      ${exactPointsHtml}
+
+      <div class="insp-block">
+        <h4>Подъезды и высадка (паспорт)</h4>
+        <div class="pill-wrap">${entrancesHtml}</div>
+        ${barriersHtml}
+        ${
+          p.logistics.dropoff_note
+            ? `<div class="dropoff-note">🚕 ${esc(p.logistics.dropoff_note)}</div>`
+            : ""
+        }
+      </div>
+
+      <div class="insp-block">
+        <h4>1-й этаж и вывески</h4>
+        ${signageHtml}
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat-card"><span>Этажность</span><strong>${p.levels} эт. (~${p.height_m} м)</strong></div>
+        <div class="stat-card"><span>Материал</span><strong>${esc(p.facade.material)}</strong></div>
+        <div class="stat-card"><span>Окна</span><strong>${esc(p.facade.window_style)}</strong></div>
+        <div class="stat-card"><span>Источник</span><strong>${esc(p.meta.contributor)}</strong></div>
+      </div>
+
+      <div class="insp-actions">
+        <button id="insp-add-pin-btn" class="btn-primary" type="button">📍 + Отметить подъезд / шлагбаум / высадку</button>
+        ${
+          p.meta.card_url
+            ? `<button id="insp-open-card" class="btn-secondary" type="button">Карточка «Было → Стало»</button>`
+            : ""
+        }
+        <button id="insp-update-btn" class="btn-ghost" type="button">🎥 Обновить 3D-фасад (15 сек)</button>
+      </div>
+    `;
+
+    if (p.meta.card_url) {
+      document.getElementById("insp-open-card")?.addEventListener("click", () => {
+        openCardModal(p.meta.card_url!);
+      });
+    }
+  } else {
+    inspBadge.textContent = "OSM · НЕ ХВАТАЕТ ТОЧЕК ВХОДА";
+    inspBadge.className = "status-pill";
+    inspBody.innerHTML = `
+      <p class="summary-text">
+        У этого дома пока нет точных точек подъездов и 3D-паспорта. Отметь подъезд/шлагбаум за 2 тапа или сними 15-сек видео!
+      </p>
+      ${exactPointsHtml}
+      <div class="stat-grid">
+        <div class="stat-card"><span>Высота OSM</span><strong>${
+          props.has_osm_height ? `${props.osm_height} м (${props.osm_levels || "?"} эт.)` : "нет данных"
+        }</strong></div>
+        <div class="stat-card"><span>Фасад OSM</span><strong>${
+          props.has_osm_facade ? "есть" : "нет данных"
+        }</strong></div>
+        <div class="stat-card"><span>Тип</span><strong>${esc(props.building_type)}</strong></div>
+        <div class="stat-card"><span>ID</span><strong>${esc(props.osm_id)}</strong></div>
+      </div>
+      <div class="insp-actions">
+        <button id="insp-add-pin-btn" class="btn-primary" type="button">📍 + Отметить подъезд / шлагбаум</button>
+        <button id="insp-update-btn" class="btn-secondary" type="button">🎥 Оцифровать 3D-фасад (15 сек)</button>
+      </div>
+    `;
+  }
+
+  document.getElementById("insp-add-pin-btn")?.addEventListener("click", () => {
+    openPinDrawer(props.osm_id);
+  });
+  document.getElementById("insp-update-btn")?.addEventListener("click", () => {
+    capture.open(props);
+  });
+}
+
+function selectBuildingById(osmId: string, fly: boolean, openPanel = true): void {
+  const feat = buildingsIndex.get(osmId);
+  if (!feat) return;
+  setSelectedHighlight(osmId);
+  if (openPanel) renderInspector(feat.properties);
+  if (fly && feat.properties.centroid) {
+    map.flyTo({
+      center: feat.properties.centroid,
+      zoom: 17.4,
+      pitch: 58,
+      bearing: -18,
+      duration: 900,
+    });
+  }
+}
+
+/* ---------- 2-Tap Last-Mile Pin Placer ---------- */
+
+function updatePinKindUI(kind: LastMileKind): void {
+  pinKind = kind;
+  document.querySelectorAll<HTMLButtonElement>(".kind-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.kind === kind);
+  });
+  const labels: Record<LastMileKind, { label: string; ph: string; showFlats: boolean }> = {
+    entrance: { label: "Номер подъезда (например: 3)", ph: "3", showFlats: true },
+    barrier: { label: "Название / сторона шлагбаума", ph: "Въезд со стороны Достык", showFlats: false },
+    dropoff: { label: "Ориентир точки высадки", ph: "Карман у 2-го подъезда", showFlats: false },
+    passage: { label: "Тип прохода / калитки", ph: "Сквозная арка на Сауран", showFlats: false },
+    business_entry: { label: "Название бизнеса на 1-м этаже", ph: "Coffee Boom", showFlats: false },
+  };
+  const cfg = labels[kind];
+  pinRefLabel.textContent = cfg.label;
+  pinRefInput.placeholder = cfg.ph;
+  pinFlatsWrap.classList.toggle("hidden", !cfg.showFlats);
+}
+
+function setPinPickMode(active: boolean): void {
+  pinPickMode = active;
+  if (active) {
+    capture.setPickMode(false);
+    pinDrawer.classList.add("hidden");
+    inspectorEl.classList.add("hidden");
+    pickToastText.textContent = "Кликни точно по стене подъезда, шлагбауму или месту остановки такси";
+  }
+  pickToast.classList.toggle("hidden", !active);
+  map.getCanvas().style.cursor = active ? "crosshair" : "";
+}
+
+function setPinCoordinate(lon: number, lat: number, osmId?: string | null): void {
+  pinCoord = { lat, lon, osmId: osmId || pinCoord?.osmId || null };
+  if (!draftPinMarker) {
+    const el = document.createElement("div");
+    el.className = "draft-pin-dot";
+    draftPinMarker = new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+  } else {
+    draftPinMarker.setLngLat([lon, lat]);
+  }
+  pinCoordDisplay.classList.remove("hidden");
+  pinCoordDisplay.innerHTML = `
+    <div>
+      <div class="target-kicker">Точка на карте зафиксирована</div>
+      <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>
+      ${pinCoord.osmId ? `<span class="muted"> · ${esc(pinCoord.osmId)}</span>` : ""}
+    </div>
+    <span class="badge-ok">✓ Точка</span>
+  `;
+  submitPinBtn.disabled = false;
+}
+
+function openPinDrawer(prelinkedOsmId?: string | null): void {
+  capture.close();
+  pinDrawer.classList.remove("hidden");
+  pinStatusMsg.textContent = "";
+  if (prelinkedOsmId) {
+    pinCoord = pinCoord ? { ...pinCoord, osmId: prelinkedOsmId } : null;
+  }
+  // If no coordinate yet, immediately offer 1-tap map pick
+  if (!pinCoord) {
+    submitPinBtn.disabled = true;
+  }
+}
+
+function wirePinControls(): void {
+  document.getElementById("open-pin-btn")?.addEventListener("click", () => {
+    openPinDrawer(selectedOsmId);
+    // Straight into map-pick mode on first open for effortless 2-tap UX
+    if (!pinCoord) setPinPickMode(true);
+  });
+  document.getElementById("close-pin-btn")?.addEventListener("click", () => {
+    pinDrawer.classList.add("hidden");
+    setPinPickMode(false);
+  });
+  document.getElementById("btn-pin-pick")?.addEventListener("click", () => setPinPickMode(true));
+  document.getElementById("cancel-pick-btn")?.addEventListener("click", () => {
+    if (pinPickMode) {
+      setPinPickMode(false);
+      pinDrawer.classList.remove("hidden");
+    }
+  });
+
+  document.getElementById("btn-pin-gps")?.addEventListener("click", () => {
+    if (!navigator.geolocation) {
+      pinStatusMsg.textContent = "GPS недоступен — ткни точку на карте.";
+      return;
+    }
+    pinStatusMsg.textContent = "Берём точную GPS-точку...";
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        showUserMarker(pos.coords.longitude, pos.coords.latitude);
+        setPinCoordinate(pos.coords.longitude, pos.coords.latitude, selectedOsmId);
+        map.flyTo({ center: [pos.coords.longitude, pos.coords.latitude], zoom: 18, pitch: 45, duration: 800 });
+        pinStatusMsg.textContent = `GPS взят (±${Math.round(pos.coords.accuracy)} м).`;
+      },
+      (err) => {
+        pinStatusMsg.textContent = `GPS ошибка: ${err.message}. Ткни точку на карте.`;
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".kind-btn").forEach((btn) => {
+    btn.addEventListener("click", () => updatePinKindUI(btn.dataset.kind as LastMileKind));
+  });
+
+  document.getElementById("pin-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!pinCoord) return;
+    submitPinBtn.disabled = true;
+    pinStatusMsg.textContent = "Сохраняем точку в открытую базу...";
+
+    try {
+      const saved = await createLastMilePoint({
+        kind: pinKind,
+        lat: pinCoord.lat,
+        lon: pinCoord.lon,
+        osm_id: pinCoord.osmId || undefined,
+        ref: pinRefInput.value.trim(),
+        flats: pinFlatsInput.value.trim() || undefined,
+        access: pinAccessSelect.value as LastMilePoint["access"],
+        side: pinSideSelect.value as LastMilePoint["side"],
+        note: pinNoteInput.value.trim() || undefined,
+        contributor: pinContributorInput.value.trim() || "Житель Астаны",
+      });
+      pinStatusMsg.textContent = `✓ Сохранено (${saved.id}) и добавлено в экспорт OpenStreetMap (.osc)!`;
+      pinRefInput.value = "";
+      pinFlatsInput.value = "";
+      pinNoteInput.value = "";
+      pinCoord = null;
+      pinCoordDisplay.classList.add("hidden");
+      draftPinMarker?.remove();
+      draftPinMarker = null;
+      await reloadAllData();
+      if (saved.osm_id) selectBuildingById(saved.osm_id, false, true);
+    } catch (err) {
+      pinStatusMsg.textContent = `Ошибка: ${err instanceof Error ? err.message : String(err)}`;
+      submitPinBtn.disabled = false;
+    }
+  });
+}
+
+/* ---------- Courier / Taxi Search ---------- */
+
+function wireSearch(): void {
+  const input = document.getElementById("search-input") as HTMLInputElement;
+  const box = document.getElementById("search-results")!;
+  let timer: number | undefined;
+
+  const renderResults = (items: SearchResultItem[]) => {
+    if (!items.length) {
+      box.innerHTML = `<div class="search-empty">Ничего не найдено в квадрате Левого берега</div>`;
+      box.classList.remove("hidden");
+      return;
+    }
+    box.innerHTML = "";
+    for (const item of items) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "search-item";
+      const badges: string[] = [];
+      if (item.matched_entrance?.exact) badges.push(`<span class="s-badge s-ok">Точный подъезд</span>`);
+      if (item.dropoff_coordinates) badges.push(`<span class="s-badge s-sky">Есть точка высадки</span>`);
+      if (item.barrier_warning) badges.push(`<span class="s-badge s-warn">🚧 Шлагбаум</span>`);
+
+      row.innerHTML = `
+        <div class="search-item-top">
+          <strong>${esc(item.title)}</strong>
+          <div class="s-badges">${badges.join("")}</div>
+        </div>
+        <div class="muted">${esc(item.subtitle)}</div>
+        ${item.dropoff_note ? `<div class="search-dropoff">🚕 ${esc(item.dropoff_note)}</div>` : ""}
+      `;
+      row.addEventListener("click", () => {
+        box.classList.add("hidden");
+        const [lon, lat] = item.coordinates;
+        if (!searchMarker) {
+          const el = document.createElement("div");
+          el.className = "search-target-pin";
+          searchMarker = new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+        } else {
+          searchMarker.setLngLat([lon, lat]);
+        }
+        map.flyTo({ center: [lon, lat], zoom: 17.8, pitch: 52, duration: 850 });
+        if (item.type === "building" && item.osm_id) {
+          selectBuildingById(item.osm_id, false, true);
+        }
+      });
+      box.appendChild(row);
+    }
+    box.classList.remove("hidden");
+  };
+
+  input.addEventListener("input", () => {
+    window.clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) {
+      box.classList.add("hidden");
+      return;
+    }
+    timer = window.setTimeout(async () => {
+      try {
+        const items = await searchPlaces(q);
+        renderResults(items);
+      } catch {
+        box.classList.add("hidden");
+      }
+    }, 200);
+  });
+
+  document.addEventListener("click", (ev) => {
+    if (!(ev.target as HTMLElement).closest(".search-wrap")) {
+      box.classList.add("hidden");
+    }
+  });
+}
+
+/* ---------- Open Data Transparency Modal ---------- */
+
+function wireOpenDataModal(): void {
+  document.getElementById("open-data-btn")?.addEventListener("click", async () => {
+    openDataModal.classList.remove("hidden");
+    changelogList.textContent = "Загружаем публичный журнал правок...";
+    try {
+      const entries = await fetchChangelog();
+      if (!entries.length) {
+        changelogList.innerHTML = `<div class="muted">Пока нет записей в журнале.</div>`;
+        return;
+      }
+      changelogList.innerHTML = entries
+        .map(
+          (e) => `
+          <div class="log-row">
+            <div>
+              <strong>${esc(e.summary)}</strong>
+              <div class="muted">${esc(e.contributor)} · ${esc(e.source)}</div>
+            </div>
+            <span class="log-time">${esc(e.created_at.replace("T", " ").slice(0, 16))}</span>
+          </div>
+        `
+        )
+        .join("");
+    } catch (err) {
+      changelogList.textContent = `Ошибка загрузки журнала: ${String(err)}`;
+    }
+  });
+
+  document.getElementById("close-open-data-modal")?.addEventListener("click", () => {
+    openDataModal.classList.add("hidden");
+  });
+  openDataModal.addEventListener("click", (ev) => {
+    if (ev.target === openDataModal) openDataModal.classList.add("hidden");
+  });
+}
+
+/* ---------- Map Layers ---------- */
+
+function initShowcaseBoundaryLayer(): void {
+  const [[w, s], [e, n]] = SHOWCASE_BOUNDS;
+  map.addSource("showcase-bbox", {
+    type: "geojson",
+    data: {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [w, s],
+            [e, s],
+            [e, n],
+            [w, n],
+            [w, s],
+          ],
+        ],
+      },
+    },
+  });
+  map.addLayer({
+    id: "showcase-bbox-line",
+    type: "line",
+    source: "showcase-bbox",
+    paint: {
+      "line-color": "#10B981",
+      "line-width": 2,
+      "line-dasharray": [4, 4],
+      "line-opacity": 0.45,
+    },
+  });
+}
+
+function addMapLayers(
+  buildings: BuildingsGeoJSON,
+  ways: GeoJSON.FeatureCollection,
+  entrances: GeoJSON.FeatureCollection,
+  barriers: GeoJSON.FeatureCollection,
+  lastMile: GeoJSON.FeatureCollection,
+  pois: GeoJSON.FeatureCollection
+): void {
+  initShowcaseBoundaryLayer();
+
+  map.addSource("ways", { type: "geojson", data: ways });
+  map.addSource("buildings", { type: "geojson", data: buildings as unknown as GeoJSON.GeoJSON });
+  map.addSource("entrances", { type: "geojson", data: entrances });
+  map.addSource("barriers", { type: "geojson", data: barriers });
+  map.addSource("last_mile", { type: "geojson", data: lastMile });
+  map.addSource("pois", { type: "geojson", data: pois });
+
+  // 0. Last-mile courtyard driveways & pedestrian walkways (drawn under buildings)
+  map.addLayer({
+    id: "layer-ways-driveway",
+    type: "line",
+    source: "ways",
+    filter: ["==", ["get", "category"], "driveway"],
+    paint: {
+      "line-color": "#94A3B8",
+      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 1.2, 17, 3.2],
+      "line-opacity": 0.55,
+    },
+  });
+
+  map.addLayer({
+    id: "layer-ways-footway",
+    type: "line",
+    source: "ways",
+    filter: ["==", ["get", "category"], "footway"],
+    paint: {
+      "line-color": "#2DD4BF",
+      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.9, 17, 2.2],
+      "line-dasharray": [2.5, 2],
+      "line-opacity": 0.65,
+    },
+  });
+
+  // 1. Grey OSM baseline buildings
+  map.addLayer({
+    id: "buildings-osm-grey",
+    type: "fill-extrusion",
+    source: "buildings",
+    filter: ["!=", ["get", "is_digitized"], true],
+    paint: {
+      "fill-extrusion-color": [
+        "interpolate",
+        ["linear"],
+        ["get", "osm_height"],
+        6,
+        "#384454",
+        25,
+        "#475569",
+        60,
+        "#58677C",
+      ],
+      "fill-extrusion-height": ["get", "osm_height"],
+      "fill-extrusion-base": 0,
+      "fill-extrusion-opacity": 0.86,
+      "fill-extrusion-vertical-gradient": true,
+    },
+  });
+
+  // 2. Digitized building footprint glow
+  map.addLayer({
+    id: "buildings-digitized-glow",
+    type: "line",
+    source: "buildings",
+    filter: ["==", ["get", "is_digitized"], true],
+    paint: {
+      "line-color": "#10B981",
+      "line-width": 2.5,
+      "line-opacity": 0.85,
+    },
+  });
+
+  // 3. Digitized building ground-floor plinth
+  map.addLayer({
+    id: "buildings-ground-floor",
+    type: "fill-extrusion",
+    source: "buildings",
+    filter: ["all", ["==", ["get", "is_digitized"], true], [">", ["get", "ground_height"], 0]],
+    paint: {
+      "fill-extrusion-color": ["get", "ground_color"],
+      "fill-extrusion-base": 0,
+      "fill-extrusion-height": ["get", "ground_height"],
+      "fill-extrusion-opacity": 0.98,
+      "fill-extrusion-vertical-gradient": true,
+    },
+  });
+
+  // 4. Digitized building parametric facade shaft
+  map.addLayer({
+    id: "buildings-facade-3d",
+    type: "fill-extrusion",
+    source: "buildings",
+    filter: ["==", ["get", "is_digitized"], true],
+    paint: {
+      "fill-extrusion-pattern": ["get", "facade_pattern"],
+      "fill-extrusion-base": ["get", "ground_height"],
+      "fill-extrusion-height": ["max", ["+", ["get", "ground_height"], 1], ["-", ["get", "render_height"], 0.7]],
+      "fill-extrusion-opacity": 0.98,
+      "fill-extrusion-vertical-gradient": true,
+    },
+  });
+
+  // 5. Roof cap
+  map.addLayer({
+    id: "buildings-roof-cap",
+    type: "fill-extrusion",
+    source: "buildings",
+    filter: ["==", ["get", "is_digitized"], true],
+    paint: {
+      "fill-extrusion-color": ["get", "roof_color"],
+      "fill-extrusion-base": ["max", 1, ["-", ["get", "render_height"], 0.7]],
+      "fill-extrusion-height": ["get", "render_height"],
+      "fill-extrusion-opacity": 1,
+    },
+  });
+
+  // 6. Selected building highlight
+  map.addLayer({
+    id: "buildings-selected-outline",
+    type: "line",
+    source: "buildings",
+    filter: ["==", ["get", "osm_id"], "__none__"],
+    paint: {
+      "line-color": "#34D399",
+      "line-width": 4,
+    },
+  });
+
+  // 7. Entrances layer (exact + OSM)
+  map.addLayer({
+    id: "layer-entrances",
+    type: "circle",
+    source: "entrances",
+    paint: {
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3.5, 17, 7.5],
+      "circle-color": "#10B981",
+      "circle-stroke-color": "#052E16",
+      "circle-stroke-width": 2,
+    },
+  });
+
+  // 8. Barriers / lift gates layer
+  map.addLayer({
+    id: "layer-barriers",
+    type: "circle",
+    source: "barriers",
+    paint: {
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3, 17, 6.5],
+      "circle-color": [
+        "match",
+        ["get", "access"],
+        "delivery_ok",
+        "#38BDF8",
+        "private",
+        "#EF4444",
+        "#F59E0B",
+      ],
+      "circle-stroke-color": "#1E1B18",
+      "circle-stroke-width": 1.6,
+    },
+  });
+
+  // 9. Exact Drop-offs & Pedestrian Passages / Arches
+  map.addLayer({
+    id: "layer-last_mile",
+    type: "circle",
+    source: "last_mile",
+    filter: ["in", ["get", "kind"], ["literal", ["dropoff", "passage"]]],
+    paint: {
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 4, 17, 8],
+      "circle-color": [
+        "match",
+        ["get", "kind"],
+        "dropoff",
+        "#06B6D4",
+        "passage",
+        "#A855F7",
+        "#C084FC",
+      ],
+      "circle-stroke-color": "#FFFFFF",
+      "circle-stroke-width": 2,
+    },
+  });
+
+  // 10. POIs & ground-floor signage layer
+  map.addLayer({
+    id: "layer-pois",
+    type: "circle",
+    source: "pois",
+    paint: {
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.5, 17, 5.2],
+      "circle-color": "#38BDF8",
+      "circle-stroke-color": "#082032",
+      "circle-stroke-width": 1.2,
+    },
+  });
+
+  const interactiveLayers = [
+    "buildings-facade-3d",
+    "buildings-roof-cap",
+    "buildings-ground-floor",
+    "buildings-osm-grey",
+  ];
+
+  for (const lid of interactiveLayers) {
+    map.on("mouseenter", lid, () => {
+      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "pointer";
+    });
+    map.on("mouseleave", lid, () => {
+      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "";
+    });
+  }
+
+  // Click popup on last-mile pins (entrances / barriers / dropoffs / passages)
+  const pointLayers = ["layer-last_mile", "layer-entrances", "layer-barriers"];
+  for (const pl of pointLayers) {
+    map.on("mouseenter", pl, () => {
+      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "pointer";
+    });
+    map.on("mouseleave", pl, () => {
+      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "";
+    });
+  }
+
+  map.on("click", (ev) => {
+    // Mode 1: Placing exact last-mile point (anywhere: wall, driveway, gate, arch)
+    if (pinPickMode) {
+      const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
+      const linkedOsm = hits[0]?.properties?.osm_id ? String(hits[0].properties.osm_id) : null;
+      setPinPickMode(false);
+      pinDrawer.classList.remove("hidden");
+      setPinCoordinate(ev.lngLat.lng, ev.lngLat.lat, linkedOsm);
+      return;
+    }
+
+    // Mode 2: Picking building for 3D video capture
+    if (capture.isPickMode()) {
+      const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
+      const top = hits[0];
+      if (!top) return;
+      const osmId = String(top.properties?.osm_id || "");
+      const feat = buildingsIndex.get(osmId);
+      if (!feat) return;
+      setSelectedHighlight(osmId);
+      capture.handleMapPickedBuilding(feat.properties);
+      return;
+    }
+
+    // Check point click first for instant courier tooltip
+    const pinHits = map.queryRenderedFeatures(ev.point, { layers: pointLayers });
+    if (pinHits.length) {
+      const props = pinHits[0].properties || {};
+      const coords = (pinHits[0].geometry as GeoJSON.Point).coordinates as [number, number];
+      const title =
+        props.kind === "dropoff"
+          ? `🚕 Высадка авто${props.ref ? `: ${props.ref}` : ""}`
+          : props.kind === "passage"
+          ? `🚶 Проход / калитка${props.ref ? `: ${props.ref}` : ""}`
+          : props.entrance
+          ? `🚪 Подъезд ${props.ref || "?"}${props.flats ? ` (кв. ${props.flats})` : ""}`
+          : `🚧 Шлагбаум / ворота${props.name ? `: ${props.name}` : ""}`;
+      const details = [
+        props.access ? `Доступ: ${props.access}` : "",
+        props.side ? `Сторона: ${props.side}` : "",
+        props.note || "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      new maplibregl.Popup({ closeButton: true, maxWidth: "280px" })
+        .setLngLat(coords)
+        .setHTML(
+          `<div class="map-popup"><strong>${esc(title)}</strong>${
+            details ? `<div class="muted">${esc(details)}</div>` : ""
+          }</div>`
+        )
+        .addTo(map);
+      if (props.osm_id && buildingsIndex.has(String(props.osm_id))) {
+        selectBuildingById(String(props.osm_id), false, true);
+      }
+      return;
+    }
+
+    // Otherwise inspect clicked building
+    const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
+    const top = hits[0];
+    if (!top) return;
+    const osmId = String(top.properties?.osm_id || "");
+    const feat = buildingsIndex.get(osmId);
+    if (!feat) return;
+
+    setSelectedHighlight(osmId);
+    renderInspector(feat.properties);
+  });
+}
+
+async function reloadAllData(): Promise<void> {
+  const [health, stats, rawBuildings, ways, entrances, barriers, lastMile, pois] = await Promise.all([
+    fetchHealth(),
+    fetchStats(),
+    fetchBuildings(),
+    fetchLayer("ways"),
+    fetchLayer("entrances"),
+    fetchLayer("barriers"),
+    fetchLayer("last_mile"),
+    fetchLayer("pois"),
+  ]);
+
+  buildingsData = prepareProceduralBuildings(map, rawBuildings);
+  buildingsIndex.clear();
+  for (const f of buildingsData.features) {
+    buildingsIndex.set(f.properties.osm_id, f);
+  }
+
+  const covText = document.getElementById("coverage-text")!;
+  const covFill = document.getElementById("coverage-fill")!;
+  const vlmBadge = document.getElementById("vlm-badge")!;
+  const lmCount = stats.community_added.total_last_mile_points || 0;
+  covText.textContent = `3D: ${stats.digitized_buildings}/${stats.total_buildings} · Точек логистики: +${lmCount} · Проездов OSM: ${
+    (stats.osm_baseline as { ways?: number }).ways || 0
+  }`;
+  covFill.style.width = `${Math.max(3, stats.coverage_pct)}%`;
+  vlmBadge.textContent =
+    health.vlm_mode === "local_color_fallback" ? "VLM: локальный" : `VLM: ${health.vlm_mode}`;
+
+  if (map.getSource("buildings")) {
+    (map.getSource("buildings") as maplibregl.GeoJSONSource).setData(
+      buildingsData as unknown as GeoJSON.GeoJSON
+    );
+    (map.getSource("ways") as maplibregl.GeoJSONSource).setData(ways);
+    (map.getSource("entrances") as maplibregl.GeoJSONSource).setData(entrances);
+    (map.getSource("barriers") as maplibregl.GeoJSONSource).setData(barriers);
+    (map.getSource("last_mile") as maplibregl.GeoJSONSource).setData(lastMile);
+    (map.getSource("pois") as maplibregl.GeoJSONSource).setData(pois);
+  } else {
+    addMapLayers(buildingsData, ways, entrances, barriers, lastMile, pois);
+  }
+
+  if (selectedOsmId && buildingsIndex.has(selectedOsmId)) {
+    renderInspector(buildingsIndex.get(selectedOsmId)!.properties);
+  }
+}
+
+function wireHudControls(): void {
+  document.getElementById("mode-before")?.addEventListener("click", () => setViewMode("before"));
+  document.getElementById("mode-after")?.addEventListener("click", () => setViewMode("after"));
+
+  document.querySelectorAll<HTMLButtonElement>(".chip[data-layer]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.layer as keyof typeof layerState;
+      layerState[key] = !layerState[key];
+      btn.classList.toggle("active", layerState[key]);
+      const vis = layerState[key] ? "visible" : "none";
+      if (key === "ways") {
+        if (map.getLayer("layer-ways-driveway")) map.setLayoutProperty("layer-ways-driveway", "visibility", vis);
+        if (map.getLayer("layer-ways-footway")) map.setLayoutProperty("layer-ways-footway", "visibility", vis);
+      } else {
+        const lid = `layer-${key}`;
+        if (map.getLayer(lid)) map.setLayoutProperty(lid, "visibility", vis);
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".quick-btn[data-fly]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.fly!;
+      if (target === "overview") {
+        map.flyTo({ center: ASTANA_CENTER, zoom: 15.1, pitch: 58, bearing: -22, duration: 900 });
+        return;
+      }
+      selectBuildingById(target, true, true);
+    });
+  });
+}
+
+function bootstrap(): void {
+  map = new maplibregl.Map({
+    container: "map",
+    style: DARK_STYLE_URL,
+    center: ASTANA_CENTER,
+    zoom: 15.3,
+    pitch: 55,
+    bearing: -20,
+    antialias: true,
+    maxPitch: 78,
+  });
+
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
+  wireHudControls();
+  wirePinControls();
+  wireSearch();
+  wireOpenDataModal();
+
+  map.on("load", () => {
+    void reloadAllData().catch((err) => {
+      const covText = document.getElementById("coverage-text")!;
+      covText.textContent = `Не удалось подключиться к API: ${String(err)}`;
+    });
+  });
+}
+
+bootstrap();

@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>OpenGISKZ · Открытая карта «последней мили» и 3D Астаны</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <div id="map"></div>
+
+      <!-- Top HUD -->
+      <header class="hud-top">
+        <div class="brand-card">
+          <div class="brand-row">
+            <span class="brand-dot"></span>
+            <span class="brand-title">OpenGISKZ</span>
+            <span class="brand-badge">Астана · Левый берег</span>
+            <button id="open-data-btn" class="open-data-pill" type="button">
+              ODbL · Скачать / OSM
+            </button>
+          </div>
+
+          <!-- Courier / Taxi Search -->
+          <div class="search-wrap">
+            <input
+              id="search-input"
+              type="search"
+              placeholder="Поиск: Достык 10 подъезд 2, Керуен, Coffee Boom..."
+              autocomplete="off"
+            />
+            <div id="search-results" class="search-results hidden"></div>
+          </div>
+
+          <div class="coverage-row">
+            <span id="coverage-text">Загрузка открытой карты OSM...</span>
+            <span id="vlm-badge" class="vlm-pill">VLM</span>
+          </div>
+          <div class="coverage-track">
+            <div id="coverage-fill" class="coverage-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="controls-bar">
+          <div class="segmented" role="group" aria-label="Режим сравнения">
+            <button id="mode-before" class="seg-btn" type="button">ДО · OSM</button>
+            <button id="mode-after" class="seg-btn active" type="button">ПОСЛЕ · 3D</button>
+          </div>
+
+          <div class="layer-chips">
+            <button class="chip active" data-layer="ways" type="button">
+              <span class="dot dot-teal"></span>Проезды и проходы
+            </button>
+            <button class="chip active" data-layer="entrances" type="button">
+              <span class="dot dot-emerald"></span>Подъезды
+            </button>
+            <button class="chip active" data-layer="barriers" type="button">
+              <span class="dot dot-amber"></span>Шлагбаумы
+            </button>
+            <button class="chip active" data-layer="last_mile" type="button">
+              <span class="dot dot-violet"></span>Высадка / Калитки
+            </button>
+            <button class="chip active" data-layer="pois" type="button">
+              <span class="dot dot-sky"></span>Вывески
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Quick jump landmarks -->
+      <nav class="quick-nav" id="quick-nav" aria-label="Быстрый переход">
+        <button class="quick-btn" data-fly="overview">Обзор 3D</button>
+        <button class="quick-btn" data-fly="way/230361901">Водно-Зелёный</button>
+        <button class="quick-btn" data-fly="way/108096984">ТРЦ Керуен</button>
+        <button class="quick-btn" data-fly="way/230400884">ЖК Алматы</button>
+        <button class="quick-btn" data-fly="way/230401355">ЖК Тулпар</button>
+      </nav>
+
+      <!-- Bottom Action Dock -->
+      <div class="cta-dock">
+        <button id="open-pin-btn" class="cta-pin" type="button">
+          <span class="cta-icon">📍</span>
+          <span>+ Подъезд / Шлагбаум / Высадка</span>
+        </button>
+        <button id="open-capture-btn" class="cta-capture" type="button">
+          <span class="cta-icon">🎥</span>
+          <span>3D-фасад (15 сек)</span>
+        </button>
+      </div>
+
+      <!-- Building Inspector Panel -->
+      <aside id="inspector-panel" class="side-panel hidden">
+        <div class="panel-header">
+          <div>
+            <div id="insp-status-badge" class="status-pill">OSM</div>
+            <h2 id="insp-title">Здание</h2>
+            <p id="insp-subtitle" class="muted"></p>
+          </div>
+          <button id="close-inspector-btn" class="icon-btn" type="button" aria-label="Закрыть">✕</button>
+        </div>
+        <div id="insp-body" class="panel-body"></div>
+      </aside>
+
+      <!-- 2-Tap Last-Mile Point Placer Drawer -->
+      <section id="pin-drawer" class="capture-drawer hidden" aria-label="Добавить точку логистики">
+        <div class="panel-header">
+          <div>
+            <div class="status-pill status-live">Последняя миля · Такси и доставка</div>
+            <h2>Добавить точную точку</h2>
+            <p class="muted">Поставь точку на стене дома, у шлагбаума или на месте остановки авто — попадёт в открытую базу и OSM.</p>
+          </div>
+          <button id="close-pin-btn" class="icon-btn" type="button" aria-label="Закрыть">✕</button>
+        </div>
+        <form id="pin-form" class="panel-body">
+          <div class="section-label">1. Тип точки</div>
+          <div class="kind-grid" id="pin-kind-grid">
+            <button type="button" class="kind-btn active" data-kind="entrance">🚪 Подъезд</button>
+            <button type="button" class="kind-btn" data-kind="barrier">🚧 Шлагбаум</button>
+            <button type="button" class="kind-btn" data-kind="dropoff">🚕 Высадка авто</button>
+            <button type="button" class="kind-btn" data-kind="passage">🚶 Калитка / арка</button>
+            <button type="button" class="kind-btn" data-kind="business_entry">🏪 Вход в бизнес</button>
+          </div>
+
+          <div class="section-label">2. Координата на карте</div>
+          <div class="geo-actions">
+            <button id="btn-pin-pick" class="btn-secondary" type="button">🗺️ Ткнуть точку на карте</button>
+            <button id="btn-pin-gps" class="btn-ghost" type="button">📍 Взять мой GPS</button>
+          </div>
+          <div id="pin-coord-display" class="selected-target hidden"></div>
+
+          <div class="section-label">3. Детали для курьера / таксиста</div>
+          <div class="input-grid">
+            <label class="field">
+              <span id="pin-ref-label">Номер подъезда (например: 3)</span>
+              <input id="pin-ref-input" type="text" placeholder="3" maxlength="64" />
+            </label>
+            <label class="field" id="pin-flats-wrap">
+              <span>Диапазон квартир (опционально)</span>
+              <input id="pin-flats-input" type="text" placeholder="49-96" maxlength="48" />
+            </label>
+            <div class="two-col">
+              <label class="field">
+                <span>Доступ</span>
+                <select id="pin-access-select">
+                  <option value="yes">Свободный</option>
+                  <option value="delivery_ok">Такси / доставку пускают</option>
+                  <option value="customers">Только клиентам</option>
+                  <option value="private">Закрыто (по пропускам)</option>
+                  <option value="no_cars">Двор без машин</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Сторона</span>
+                <select id="pin-side-select">
+                  <option value="courtyard">Со двора</option>
+                  <option value="street">С улицы</option>
+                  <option value="stylobate">Со стилобата</option>
+                  <option value="unknown">Другое</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">
+              <span>Подсказка (без кодов домофона!)</span>
+              <input id="pin-note-input" type="text" placeholder="Напр: заезд с ул. Достык, у калитки лестница" maxlength="200" />
+            </label>
+            <label class="field">
+              <span>Твоё имя / ник (для открытого журнала)</span>
+              <input id="pin-contributor-input" type="text" placeholder="Участник" value="Участник" maxlength="48" />
+            </label>
+          </div>
+
+          <button id="submit-pin-btn" class="btn-primary" type="submit" disabled>
+            Сохранить в открытую карту →
+          </button>
+          <div id="pin-status-msg" class="geo-hint"></div>
+        </form>
+      </section>
+
+      <!-- On-the-spot Capture Modal / Drawer -->
+      <section id="capture-drawer" class="capture-drawer hidden" aria-label="Оцифровка дома">
+        <div class="panel-header">
+          <div>
+            <div class="status-pill status-live">15-секундная съёмка на месте</div>
+            <h2>Оцифровать дом в 3D</h2>
+            <p class="muted">Сними 5–15 сек видео или фото фасада — ИИ обновит 3D-дом, подъезды и вывески.</p>
+          </div>
+          <button id="close-capture-btn" class="icon-btn" type="button" aria-label="Закрыть">✕</button>
+        </div>
+
+        <div class="panel-body">
+          <div class="capture-section">
+            <div class="section-label">1. Локация и дом</div>
+            <div class="geo-actions">
+              <button id="btn-locate" class="btn-secondary" type="button">
+                📍 Взять GPS + компас
+              </button>
+              <button id="btn-pick-map" class="btn-ghost" type="button">
+                🗺️ Выбрать тапом на карте
+              </button>
+            </div>
+            <div id="geo-status" class="geo-hint">Нажми «Взять GPS» на месте или кликни по любому дому на 3D-карте.</div>
+            <div id="nearest-list" class="nearest-list"></div>
+            <div id="selected-target" class="selected-target hidden"></div>
+          </div>
+
+          <form id="capture-form" class="capture-section">
+            <div class="section-label">2. Видео (5–15 сек) или фото фасада</div>
+            <label class="dropzone" for="media-input">
+              <input
+                id="media-input"
+                type="file"
+                accept="video/*,image/*"
+                capture="environment"
+                hidden
+              />
+              <div class="dropzone-icon">🎥</div>
+              <div id="media-label" class="dropzone-title">Снять на камеру или выбрать файл</div>
+              <div class="dropzone-sub">MP4 / MOV / WebM / JPG / PNG · лица и номера авто заблюрятся автоматически</div>
+            </label>
+
+            <div class="input-grid">
+              <label class="field">
+                <span>Твоё имя / ник (для карточки)</span>
+                <input id="contributor-input" type="text" placeholder="Участник" value="Участник" maxlength="40" />
+              </label>
+              <label class="field">
+                <span>Подсказка (опционально)</span>
+                <input id="note-input" type="text" placeholder="Напр: 3 подъезда со двора, шлагбаум" maxlength="160" />
+              </label>
+            </div>
+
+            <button id="submit-capture-btn" class="btn-primary" type="submit" disabled>
+              Запустить ИИ-оцифровку →
+            </button>
+          </form>
+
+          <div id="job-progress-box" class="job-box hidden">
+            <div class="job-header">
+              <strong id="job-stage">Подготовка...</strong>
+              <span id="job-pct">0%</span>
+            </div>
+            <div class="coverage-track">
+              <div id="job-bar" class="coverage-fill" style="width: 0%"></div>
+            </div>
+            <div id="job-result" class="job-result hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Open Data & Public Changelog Modal -->
+      <div id="open-data-modal" class="card-modal hidden">
+        <div class="card-modal-inner open-data-modal-inner">
+          <div class="card-modal-bar">
+            <strong>Открытые данные OpenGISKZ · Feel Free to Use</strong>
+            <button id="close-open-data-modal" class="icon-btn" type="button">✕</button>
+          </div>
+          <div class="panel-body">
+            <p class="summary-text">
+              Вся база открыта под лицензией <strong>ODbL 1.0 / CC0</strong>, без ключей, подписок и монополии.
+              Любой сервис доставки, такси, стартап или разработчик может скачать 100% данных и поднять своё зеркало или загрузить правки прямо в <strong>OpenStreetMap</strong>.
+            </p>
+            <div class="export-actions">
+              <a class="btn-primary" href="/api/export/geojson" download="opengiskz-astana-open-data.geojson">
+                ⬇ Скачать всю базу (GeoJSON)
+              </a>
+              <a class="btn-secondary" href="/api/export/osm-change" download="opengiskz-astana.osc">
+                🌍 Экспорт в OpenStreetMap (.osc / JOSM)
+              </a>
+            </div>
+            <div class="section-label">Публичный журнал правок (Changelog)</div>
+            <div id="changelog-list" class="changelog-list">Загрузка журнала...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card Lightbox -->
+      <div id="card-modal" class="card-modal hidden">
+        <div class="card-modal-inner">
+          <div class="card-modal-bar">
+            <strong>Карточка «Было → Стало»</strong>
+            <div>
+              <a id="card-download-link" class="btn-secondary btn-sm" download="opengiskz-before-after.png">Скачать PNG</a>
+              <button id="close-card-modal" class="icon-btn" type="button">✕</button>
+            </div>
+          </div>
+          <img id="card-modal-img" alt="Было и Стало OpenGISKZ" />
+        </div>
+      </div>
+
+      <!-- Map Pick Mode Toast -->
+      <div id="pick-toast" class="pick-toast hidden">
+        <span id="pick-toast-text">Кликни по нужному месту на карте</span>
+        <button id="cancel-pick-btn" class="btn-ghost btn-sm" type="button">Отмена</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
