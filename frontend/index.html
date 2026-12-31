@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>OpenGISKZ — Открытая карта Астаны</title>
+    <title>OpenGISKZ — Открытая карта и справочник Астаны</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -15,331 +15,437 @@
     <div id="app">
       <div id="map"></div>
 
-      <!-- Top-Left: Quiet Search & Brand Dock -->
-      <header class="hud-left">
-        <div class="search-dock">
-          <div class="dock-top">
-            <div class="brand">
-              <span class="brand-mark" aria-hidden="true"></span>
-              <span class="brand-name">OpenGISKZ</span>
-              <span class="brand-city">Астана · Левый берег</span>
-            </div>
-            <button id="open-data-btn" class="text-action" type="button" title="Открытая база ODbL и экспорт в OpenStreetMap">
-              ODbL / OSM
+      <!-- Unified 2GIS-Style Left Sidebar (Desktop) / Bottom Sheet (Mobile) -->
+      <aside id="sidebar" class="sidebar">
+        <!-- Always-visible Search Bar Header -->
+        <div class="sidebar-top">
+          <div class="brand-line">
+            <button id="brand-home-btn" class="brand-btn" type="button">
+              <span class="brand-square" aria-hidden="true"></span>
+              <span class="brand-title">OpenGISKZ</span>
+              <span class="brand-city">Астана</span>
+            </button>
+            <button id="open-data-btn" class="header-link" type="button" title="Открытые данные ODbL и экспорт OSM">
+              ODbL · OSM
             </button>
           </div>
 
-          <div class="search-wrap">
-            <span class="search-icon" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            </span>
-            <input
-              id="search-input"
-              type="search"
-              placeholder="Достык 10 подъезд 2, Керуен, Coffee Boom..."
-              autocomplete="off"
-            />
-            <div id="search-results" class="search-results hidden"></div>
-          </div>
-
-          <div class="dock-meta">
-            <span id="coverage-text" class="mono-meta">Загрузка OSM...</span>
-            <div class="hairline-track">
-              <div id="coverage-fill" class="hairline-fill" style="width: 0%"></div>
+          <div class="search-bar-row">
+            <div class="search-wrap">
+              <span class="search-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              </span>
+              <input
+                id="search-input"
+                type="search"
+                placeholder="Поиск в Астане: Достык 10 подъезд 2..."
+                autocomplete="off"
+              />
+              <div id="search-results" class="search-results hidden"></div>
             </div>
+            <button id="quick-route-btn" class="route-trigger-btn" type="button" title="Построить маршрут А → Б">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M8.5 19H14a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h5.5"/></svg>
+            </button>
           </div>
         </div>
-      </header>
 
-      <!-- Top-Right: Compact Map Toolbar -->
-      <div class="hud-right">
-        <div class="toolbar">
-          <div class="segmented" role="group" aria-label="Режим отображения">
+        <!-- Dynamic Sidebar Content Views -->
+        <div class="sidebar-scroll">
+          <!-- VIEW 1: Home / Explore -->
+          <section id="view-home" class="sidebar-view">
+            <div class="section-block">
+              <div class="section-title">Быстрый переход · Левый берег</div>
+              <div class="landmark-grid">
+                <button class="landmark-tile" data-fly="way/230400884" type="button">
+                  <strong>ЖК Алматы</strong>
+                  <span>Достық, 10 · 2 подъезда</span>
+                </button>
+                <button class="landmark-tile" data-fly="way/230361901" type="button">
+                  <strong>Водно-Зелёный</strong>
+                  <span>Қонаев, 12 · 26 эт.</span>
+                </button>
+                <button class="landmark-tile" data-fly="way/108096984" type="button">
+                  <strong>ТРЦ Керуен</strong>
+                  <span>Достық, 9 · высадка</span>
+                </button>
+                <button class="landmark-tile" data-fly="way/230401355" type="button">
+                  <strong>ЖК Тулпар</strong>
+                  <span>Достық, 12 · 9 эт.</span>
+                </button>
+                <button class="landmark-tile" data-fly="way/230361896" type="button">
+                  <strong>Қазмедиа</strong>
+                  <span>Қонаев, 4 · 22 эт.</span>
+                </button>
+                <button class="landmark-tile" data-fly="overview" type="button">
+                  <strong>Весь квадрат</strong>
+                  <span>2×2 км · 456 домов</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="section-block">
+              <div class="section-title">Дополнить открытую карту</div>
+              <div class="contrib-stack">
+                <button id="open-pin-btn" class="contrib-card" type="button">
+                  <span class="contrib-icon contrib-green">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.8-6.5-11a6.5 6.5 0 1 1 13 0c0 5.2-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.2"/></svg>
+                  </span>
+                  <span class="contrib-copy">
+                    <strong>Отметить подъезд, шлагбаум или высадку</strong>
+                    <span>2 клика на карте · попадёт в поиск и экспорт OSM</span>
+                  </span>
+                </button>
+                <button id="open-capture-btn" class="contrib-card" type="button">
+                  <span class="contrib-icon contrib-blue">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3Z"/></svg>
+                  </span>
+                  <span class="contrib-copy">
+                    <strong>Оцифровать дом в 3D за 15 секунд</strong>
+                    <span>Видео или фото фасада → ИИ-паспорт и карточка</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div class="section-block">
+              <div class="row-between">
+                <span class="section-title" style="margin:0">Прогресс Левого берега</span>
+                <span id="coverage-pct-label" class="mono-sm">0%</span>
+              </div>
+              <div class="progress-bar">
+                <div id="coverage-fill" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="coverage-text" class="muted mono-sm">Загрузка статистики OSM...</div>
+            </div>
+
+            <div class="section-block">
+              <div class="section-title">Недавно оцифровано</div>
+              <div id="recent-list" class="list-stack"></div>
+            </div>
+          </section>
+
+          <!-- VIEW 2: 2GIS-Style Tabbed Building Card -->
+          <section id="view-building" class="sidebar-view hidden">
+            <div class="subview-bar">
+              <button id="building-back-btn" class="back-btn" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                <span>Назад</span>
+              </button>
+              <span id="insp-status-badge" class="status-tag">OSM</span>
+            </div>
+
+            <div class="bldg-hero">
+              <h1 id="insp-title">Здание</h1>
+              <div id="insp-subtitle" class="muted"></div>
+              <div class="bldg-actions">
+                <button id="insp-route-btn" class="btn-brand" type="button">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M8.5 19H14a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h5.5"/></svg>
+                  <span>Проехать</span>
+                </button>
+                <button id="insp-add-pin-btn" class="btn-secondary" type="button">+ Точка</button>
+                <button id="insp-update-btn" class="btn-secondary" type="button">3D-съёмка</button>
+              </div>
+            </div>
+
+            <div class="tabs-bar" role="tablist">
+              <button class="tab-btn active" data-tab="info" type="button">Инфо</button>
+              <button class="tab-btn" data-tab="inside" type="button">Внутри <span id="tab-inside-count" class="tab-count">0</span></button>
+              <button class="tab-btn" data-tab="entrances" type="button">Подъезды <span id="tab-ent-count" class="tab-count">0</span></button>
+            </div>
+
+            <div id="insp-tab-body" class="tab-body"></div>
+          </section>
+
+          <!-- VIEW 3: 2GIS-Style A -> B Route Planner -->
+          <section id="view-route" class="sidebar-view hidden">
+            <div class="subview-bar">
+              <button id="route-back-btn" class="back-btn" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                <span>Назад</span>
+              </button>
+              <button id="clear-route-btn" class="text-btn" type="button">Сбросить</button>
+            </div>
+
+            <div class="route-panel-head">
+              <div class="segmented full-width">
+                <button id="route-mode-car" class="seg-btn active" type="button">Авто + дверь</button>
+                <button id="route-mode-foot" class="seg-btn" type="button">Пешком</button>
+              </div>
+
+              <div class="ab-box">
+                <div class="ab-row">
+                  <span class="ab-badge ab-a">А</span>
+                  <div class="ab-val">
+                    <span class="ab-kicker">Откуда</span>
+                    <strong id="route-origin-label">Ул. Қонаева, 4 (старт)</strong>
+                  </div>
+                  <button id="route-pick-origin" class="btn-subtle btn-xs" type="button">На карте</button>
+                </div>
+                <div class="ab-divider"></div>
+                <div class="ab-row">
+                  <span class="ab-badge ab-b">Б</span>
+                  <div class="ab-val">
+                    <span class="ab-kicker">Куда</span>
+                    <strong id="route-title">Выберите дом или подъезд</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="section-block">
+              <div id="route-engine-badge" class="mono-sm muted">OSRM + граф дворов OSM</div>
+              <div id="route-stats" class="route-stats"></div>
+              <div id="route-notes" class="route-notes"></div>
+            </div>
+          </section>
+
+          <!-- VIEW 4: 2-Tap Last-Mile Point Placer -->
+          <section id="view-pin" class="sidebar-view hidden">
+            <div class="subview-bar">
+              <button id="pin-back-btn" class="back-btn" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                <span>Назад</span>
+              </button>
+              <span class="status-tag">ODbL · OSM</span>
+            </div>
+
+            <form id="pin-form" class="form-stack">
+              <div>
+                <h2 class="subview-title">Отметить точку логистики</h2>
+                <p class="muted">Подъезд, шлагбаум, высадка такси или пешая калитка.</p>
+              </div>
+
+              <div class="form-group">
+                <div class="section-title">1. Тип точки</div>
+                <div class="kind-grid" id="pin-kind-grid">
+                  <button type="button" class="kind-btn active" data-kind="entrance">Подъезд</button>
+                  <button type="button" class="kind-btn" data-kind="barrier">Шлагбаум</button>
+                  <button type="button" class="kind-btn" data-kind="dropoff">Высадка авто</button>
+                  <button type="button" class="kind-btn" data-kind="passage">Калитка / арка</button>
+                  <button type="button" class="kind-btn" data-kind="business_entry">Вход в бизнес</button>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <div class="section-title">2. Точка на карте</div>
+                <div class="two-col">
+                  <button id="btn-pin-pick" class="btn-secondary" type="button">Указать на карте</button>
+                  <button id="btn-pin-gps" class="btn-subtle" type="button">Мой GPS</button>
+                </div>
+                <div id="pin-coord-display" class="target-strip hidden"></div>
+              </div>
+
+              <div class="form-group">
+                <div class="section-title">3. Параметры</div>
+                <div class="input-stack">
+                  <label class="field">
+                    <span id="pin-ref-label">Номер подъезда</span>
+                    <input id="pin-ref-input" type="text" placeholder="Например: 3" maxlength="64" />
+                  </label>
+                  <label class="field" id="pin-flats-wrap">
+                    <span>Диапазон квартир</span>
+                    <input id="pin-flats-input" type="text" placeholder="49-96" maxlength="48" />
+                  </label>
+                  <div class="two-col">
+                    <label class="field">
+                      <span>Доступ</span>
+                      <select id="pin-access-select">
+                        <option value="yes">Свободный</option>
+                        <option value="delivery_ok">Такси / доставка ок</option>
+                        <option value="customers">Только клиентам</option>
+                        <option value="private">По пропускам</option>
+                        <option value="no_cars">Двор без машин</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Сторона</span>
+                      <select id="pin-side-select">
+                        <option value="courtyard">Со двора</option>
+                        <option value="street">С улицы</option>
+                        <option value="stylobate">Со стилобата</option>
+                        <option value="unknown">Другое</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span>Комментарий (без кодов домофона)</span>
+                    <input id="pin-note-input" type="text" placeholder="Заезд с ул. Достык, рядом пешая калитка" maxlength="200" />
+                  </label>
+                  <label class="field">
+                    <span>Автор правки</span>
+                    <input id="pin-contributor-input" type="text" placeholder="Участник" value="Участник" maxlength="48" />
+                  </label>
+                </div>
+              </div>
+
+              <button id="submit-pin-btn" class="btn-brand" type="submit" disabled>
+                Сохранить в открытую базу
+              </button>
+              <div id="pin-status-msg" class="muted"></div>
+            </form>
+          </section>
+
+          <!-- VIEW 5: 15-sec 3D Video/Photo Capture -->
+          <section id="capture-drawer" class="sidebar-view hidden">
+            <div class="subview-bar">
+              <button id="close-capture-btn" class="back-btn" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                <span>Назад</span>
+              </button>
+              <span id="vlm-badge" class="status-tag">VLM</span>
+            </div>
+
+            <div class="form-stack">
+              <div>
+                <h2 class="subview-title">Оцифровать дом в 3D</h2>
+                <p class="muted">Видео 5–15 сек или фото фасада. Лица и номера заблюрятся автоматически.</p>
+              </div>
+
+              <div class="form-group">
+                <div class="section-title">1. Выбор дома</div>
+                <div class="two-col">
+                  <button id="btn-locate" class="btn-secondary" type="button">GPS + компас</button>
+                  <button id="btn-pick-map" class="btn-subtle" type="button">Кликнуть дом</button>
+                </div>
+                <div id="geo-status" class="muted">Определите локацию на месте или выберите дом на карте.</div>
+                <div id="nearest-list" class="nearest-list"></div>
+                <div id="selected-target" class="target-strip hidden"></div>
+              </div>
+
+              <form id="capture-form" class="form-group">
+                <div class="section-title">2. Видео или фото фасада</div>
+                <label class="dropzone" for="media-input">
+                  <input
+                    id="media-input"
+                    type="file"
+                    accept="video/*,image/*"
+                    capture="environment"
+                    hidden
+                  />
+                  <div id="media-label" class="dropzone-title">Снять на камеру или выбрать файл</div>
+                  <div class="dropzone-sub">MP4, MOV, WebM, JPG, PNG · до 30 МБ</div>
+                </label>
+
+                <div class="input-stack">
+                  <label class="field">
+                    <span>Имя / ник для карточки</span>
+                    <input id="contributor-input" type="text" placeholder="Участник" value="Участник" maxlength="40" />
+                  </label>
+                  <label class="field">
+                    <span>Подсказка по дому (опционально)</span>
+                    <input id="note-input" type="text" placeholder="Подъезды 1–3 со двора, шлагбаум с Достык" maxlength="160" />
+                  </label>
+                </div>
+
+                <button id="submit-capture-btn" class="btn-brand" type="submit" disabled>
+                  Запустить ИИ-оцифровку
+                </button>
+              </form>
+
+              <div id="job-progress-box" class="job-box hidden">
+                <div class="row-between">
+                  <strong id="job-stage" class="job-stage-text">Подготовка...</strong>
+                  <span id="job-pct" class="mono-sm">0%</span>
+                </div>
+                <div class="progress-bar">
+                  <div id="job-bar" class="progress-fill" style="width: 0%"></div>
+                </div>
+                <div id="job-result" class="job-result hidden"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Sidebar collapse handle (desktop, like 2GIS) -->
+        <button id="sidebar-collapse-btn" class="sidebar-collapse-btn" type="button" title="Свернуть / развернуть панель">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+      </aside>
+
+      <!-- Right-Side Minimal Map Controls (2GIS style) -->
+      <div class="map-controls-top">
+        <div class="map-pill-bar">
+          <div class="segmented" role="group" aria-label="Сравнение OSM и 3D">
             <button id="mode-before" class="seg-btn" type="button">OSM</button>
             <button id="mode-after" class="seg-btn active" type="button">3D</button>
           </div>
 
-          <span class="toolbar-sep" aria-hidden="true"></span>
+          <span class="pill-sep"></span>
+
+          <button id="theme-toggle-btn" class="map-icon-btn" type="button" title="Переключить дневную / ночную карту">
+            <svg id="theme-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <svg id="theme-icon-sun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
 
           <div class="layers-menu-wrap">
-            <button id="layers-toggle-btn" class="tool-btn" type="button" aria-expanded="false">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 4.5-9 4.5-9-4.5Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
+            <button id="layers-toggle-btn" class="map-icon-btn has-label" type="button" aria-expanded="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 4.5-9 4.5-9-4.5Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
               <span>Слои</span>
               <span id="layers-count" class="count-tag">5</span>
             </button>
             <div id="layers-popover" class="layers-popover hidden">
-              <div class="popover-title">Слои последней мили</div>
+              <div class="popover-title">Слои на карте</div>
               <button class="layer-row active" data-layer="ways" type="button">
-                <span class="swatch-dot" style="background:#7A8694"></span>
-                <span>Проезды и тротуары</span>
+                <span class="swatch-dot" style="background:#64748B"></span>
+                <span>Дворовые проезды и тротуары</span>
                 <span class="row-check">Вкл</span>
               </button>
               <button class="layer-row active" data-layer="entrances" type="button">
-                <span class="swatch-dot" style="background:#34C77B"></span>
-                <span>Подъезды</span>
+                <span class="swatch-dot" style="background:#16A34A"></span>
+                <span>Подъезды (с номерами)</span>
                 <span class="row-check">Вкл</span>
               </button>
               <button class="layer-row active" data-layer="barriers" type="button">
-                <span class="swatch-dot" style="background:#E5953A"></span>
+                <span class="swatch-dot" style="background:#D97706"></span>
                 <span>Шлагбаумы и ворота</span>
                 <span class="row-check">Вкл</span>
               </button>
               <button class="layer-row active" data-layer="last_mile" type="button">
-                <span class="swatch-dot" style="background:#4DA3FF"></span>
+                <span class="swatch-dot" style="background:#2563EB"></span>
                 <span>Высадка авто и калитки</span>
                 <span class="row-check">Вкл</span>
               </button>
               <button class="layer-row active" data-layer="pois" type="button">
-                <span class="swatch-dot" style="background:#B4BCD0"></span>
-                <span>Вывески 1-го этажа</span>
+                <span class="swatch-dot" style="background:#0F766E"></span>
+                <span>Организации 1-го этажа</span>
                 <span class="row-check">Вкл</span>
               </button>
             </div>
           </div>
+
+          <button id="locate-me-btn" class="map-icon-btn" type="button" title="Моё местоположение">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+          </button>
         </div>
       </div>
-
-      <!-- Bottom-Left: Minimal Landmark Jump Bar -->
-      <nav class="quick-nav" id="quick-nav" aria-label="Ориентиры">
-        <button class="quick-btn" data-fly="overview">Обзор</button>
-        <button class="quick-btn" data-fly="way/230361901">Водно-Зелёный</button>
-        <button class="quick-btn" data-fly="way/108096984">Керуен</button>
-        <button class="quick-btn" data-fly="way/230400884">ЖК Алматы</button>
-        <button class="quick-btn" data-fly="way/230401355">ЖК Тулпар</button>
-      </nav>
-
-      <!-- Active Door-to-Door Route Card -->
-      <section id="route-card" class="route-card hidden" aria-label="Маршрут до двери">
-        <div class="route-card-head">
-          <div>
-            <div class="meta-label" id="route-engine-badge">OSRM + OSM дворы</div>
-            <h3 id="route-title">Маршрут</h3>
-          </div>
-          <button id="close-route-btn" class="icon-btn" type="button" aria-label="Закрыть маршрут">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-        <div class="route-mode-row">
-          <div class="segmented">
-            <button id="route-mode-car" class="seg-btn active" type="button">Авто + дверь</button>
-            <button id="route-mode-foot" class="seg-btn" type="button">Пешком</button>
-          </div>
-          <button id="route-pick-origin" class="btn-subtle btn-sm" type="button">Изменить старт</button>
-        </div>
-        <div id="route-stats" class="route-stats"></div>
-        <div id="route-notes" class="route-notes"></div>
-      </section>
-
-      <!-- Bottom-Center: Unified Crisp Action Bar -->
-      <div class="action-bar">
-        <button id="open-pin-btn" class="action-primary" type="button">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.8-6.5-11a6.5 6.5 0 1 1 13 0c0 5.2-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.2"/></svg>
-          <span>Отметить точку</span>
-        </button>
-        <span class="action-sep" aria-hidden="true"></span>
-        <button id="open-capture-btn" class="action-secondary" type="button">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3Z"/></svg>
-          <span>3D-съёмка</span>
-        </button>
-      </div>
-
-      <!-- Right Inspector Panel -->
-      <aside id="inspector-panel" class="drawer hidden">
-        <div class="drawer-header">
-          <div class="drawer-heading">
-            <h2 id="insp-title">Здание</h2>
-            <p id="insp-subtitle" class="muted mono-text"></p>
-          </div>
-          <button id="close-inspector-btn" class="icon-btn" type="button" aria-label="Закрыть">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-        <div id="insp-status-bar" class="status-strip">
-          <span id="insp-status-badge" class="status-dot-label">OSM</span>
-        </div>
-        <div id="insp-body" class="drawer-body"></div>
-      </aside>
-
-      <!-- 2-Tap Last-Mile Point Placer Drawer -->
-      <section id="pin-drawer" class="drawer hidden" aria-label="Добавить точку логистики">
-        <div class="drawer-header">
-          <div class="drawer-heading">
-            <h2>Добавить точку логистики</h2>
-            <p class="muted">Подъезд, шлагбаум, высадка авто или проход — сразу в открытую базу и OSM.</p>
-          </div>
-          <button id="close-pin-btn" class="icon-btn" type="button" aria-label="Закрыть">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-
-        <form id="pin-form" class="drawer-body">
-          <div class="form-group">
-            <div class="section-label">Тип объекта</div>
-            <div class="kind-grid" id="pin-kind-grid">
-              <button type="button" class="kind-btn active" data-kind="entrance">Подъезд</button>
-              <button type="button" class="kind-btn" data-kind="barrier">Шлагбаум</button>
-              <button type="button" class="kind-btn" data-kind="dropoff">Высадка авто</button>
-              <button type="button" class="kind-btn" data-kind="passage">Калитка / арка</button>
-              <button type="button" class="kind-btn" data-kind="business_entry">Вход в бизнес</button>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <div class="section-label">Координата</div>
-            <div class="two-col">
-              <button id="btn-pin-pick" class="btn-secondary" type="button">Указать на карте</button>
-              <button id="btn-pin-gps" class="btn-subtle" type="button">Текущий GPS</button>
-            </div>
-            <div id="pin-coord-display" class="target-strip hidden"></div>
-          </div>
-
-          <div class="form-group">
-            <div class="section-label">Параметры</div>
-            <div class="input-stack">
-              <label class="field">
-                <span id="pin-ref-label">Номер подъезда</span>
-                <input id="pin-ref-input" type="text" placeholder="Например: 3" maxlength="64" />
-              </label>
-              <label class="field" id="pin-flats-wrap">
-                <span>Диапазон квартир</span>
-                <input id="pin-flats-input" type="text" placeholder="49-96" maxlength="48" />
-              </label>
-              <div class="two-col">
-                <label class="field">
-                  <span>Доступ</span>
-                  <select id="pin-access-select">
-                    <option value="yes">Свободный</option>
-                    <option value="delivery_ok">Такси / доставка ок</option>
-                    <option value="customers">Только клиентам</option>
-                    <option value="private">По пропускам</option>
-                    <option value="no_cars">Двор без машин</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Сторона</span>
-                  <select id="pin-side-select">
-                    <option value="courtyard">Со двора</option>
-                    <option value="street">С улицы</option>
-                    <option value="stylobate">Со стилобата</option>
-                    <option value="unknown">Другое</option>
-                  </select>
-                </label>
-              </div>
-              <label class="field">
-                <span>Комментарий (без кодов домофона)</span>
-                <input id="pin-note-input" type="text" placeholder="Заезд с ул. Достык, рядом пешая калитка" maxlength="200" />
-              </label>
-              <label class="field">
-                <span>Автор правки</span>
-                <input id="pin-contributor-input" type="text" placeholder="Участник" value="Участник" maxlength="48" />
-              </label>
-            </div>
-          </div>
-
-          <button id="submit-pin-btn" class="btn-primary" type="submit" disabled>
-            Сохранить точку
-          </button>
-          <div id="pin-status-msg" class="helper-text"></div>
-        </form>
-      </section>
-
-      <!-- On-the-spot 3D Capture Drawer -->
-      <section id="capture-drawer" class="drawer hidden" aria-label="3D-съёмка дома">
-        <div class="drawer-header">
-          <div class="drawer-heading">
-            <h2>Оцифровать дом в 3D</h2>
-            <p class="muted">Короткое видео 5–15 сек или фото фасада. Лица и номера заблюрятся автоматически.</p>
-          </div>
-          <button id="close-capture-btn" class="icon-btn" type="button" aria-label="Закрыть">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-
-        <div class="drawer-body">
-          <div class="form-group">
-            <div class="row-between">
-              <span class="section-label">1. Привязка к зданию</span>
-              <span id="vlm-badge" class="mono-tag">VLM</span>
-            </div>
-            <div class="two-col">
-              <button id="btn-locate" class="btn-secondary" type="button">GPS + компас</button>
-              <button id="btn-pick-map" class="btn-subtle" type="button">Выбрать на карте</button>
-            </div>
-            <div id="geo-status" class="helper-text">Определите позицию на месте или кликните по дому на карте.</div>
-            <div id="nearest-list" class="nearest-list"></div>
-            <div id="selected-target" class="target-strip hidden"></div>
-          </div>
-
-          <form id="capture-form" class="form-group">
-            <div class="section-label">2. Видео или фото фасада</div>
-            <label class="dropzone" for="media-input">
-              <input
-                id="media-input"
-                type="file"
-                accept="video/*,image/*"
-                capture="environment"
-                hidden
-              />
-              <div id="media-label" class="dropzone-title">Снять на камеру или выбрать файл</div>
-              <div class="dropzone-sub">MP4, MOV, WebM, JPG, PNG · до 30 МБ</div>
-            </label>
-
-            <div class="input-stack">
-              <label class="field">
-                <span>Имя / ник для карточки</span>
-                <input id="contributor-input" type="text" placeholder="Участник" value="Участник" maxlength="40" />
-              </label>
-              <label class="field">
-                <span>Подсказка по дому (опционально)</span>
-                <input id="note-input" type="text" placeholder="Подъезды 1–3 со двора, шлагбаум с Достык" maxlength="160" />
-              </label>
-            </div>
-
-            <button id="submit-capture-btn" class="btn-primary" type="submit" disabled>
-              Отправить в ИИ-воркер
-            </button>
-          </form>
-
-          <div id="job-progress-box" class="job-box hidden">
-            <div class="row-between">
-              <strong id="job-stage" class="job-stage-text">Подготовка...</strong>
-              <span id="job-pct" class="mono-text">0%</span>
-            </div>
-            <div class="hairline-track">
-              <div id="job-bar" class="hairline-fill" style="width: 0%"></div>
-            </div>
-            <div id="job-result" class="job-result hidden"></div>
-          </div>
-        </div>
-      </section>
 
       <!-- Open Data & Public Changelog Modal -->
       <div id="open-data-modal" class="modal-backdrop hidden">
         <div class="modal-sheet modal-wide">
-          <div class="drawer-header">
-            <div class="drawer-heading">
+          <div class="modal-head">
+            <div>
               <h2>Открытые данные OpenGISKZ</h2>
               <p class="muted">Лицензия ODbL 1.0 / CC0 · Код MIT · Без ключей и подписок</p>
             </div>
             <button id="close-open-data-modal" class="icon-btn" type="button" aria-label="Закрыть">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
             </button>
           </div>
-          <div class="drawer-body">
+          <div class="modal-body">
             <p class="body-copy">
-              Вся собранная база открыта для такси, доставок, исследователей и любых независимых зеркал.
-              Точки подъездов, шлагбаумов и проходов экспортируются напрямую в стандартный формат <strong>OpenStreetMap (.osc)</strong>.
+              Вся база открыта для такси, доставок, исследователей и любых независимых зеркал.
+              Подъезды, шлагбаумы и проходы экспортируются напрямую в стандартный формат <strong>OpenStreetMap (.osc)</strong>.
             </p>
             <div class="two-col">
-              <a class="btn-primary" href="/api/export/geojson" download="opengiskz-astana-open-data.geojson">
+              <a class="btn-brand" href="/api/export/geojson" download="opengiskz-astana-open-data.geojson">
                 Скачать GeoJSON
               </a>
               <a class="btn-secondary" href="/api/export/osm-change" download="opengiskz-astana.osc">
                 Экспорт OSM (.osc)
               </a>
             </div>
-            <div class="section-label">Публичный журнал правок</div>
-            <div id="changelog-list" class="changelog-list">Загрузка журнала...</div>
+            <div class="section-title">Публичный журнал правок</div>
+            <div id="changelog-list" class="list-stack">Загрузка журнала...</div>
           </div>
         </div>
       </div>
@@ -347,14 +453,12 @@
       <!-- Card Lightbox -->
       <div id="card-modal" class="modal-backdrop hidden">
         <div class="modal-sheet">
-          <div class="drawer-header">
-            <div class="drawer-heading">
-              <h2>Карточка «Было → Стало»</h2>
-            </div>
+          <div class="modal-head">
+            <h2>Карточка «Было → Стало»</h2>
             <div class="row-actions">
               <a id="card-download-link" class="btn-secondary btn-sm" download="opengiskz-before-after.png">Скачать PNG</a>
               <button id="close-card-modal" class="icon-btn" type="button" aria-label="Закрыть">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
               </button>
             </div>
           </div>
@@ -365,7 +469,7 @@
       <!-- Map Pick Mode Toast -->
       <div id="pick-toast" class="pick-toast hidden">
         <span id="pick-toast-text">Укажите точку на карте</span>
-        <button id="cancel-pick-btn" class="btn-subtle btn-sm" type="button">Отмена</button>
+        <button id="cancel-pick-btn" class="btn-subtle btn-xs" type="button">Отмена</button>
       </div>
     </div>
 

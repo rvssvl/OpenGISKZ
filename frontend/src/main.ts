@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { CaptureController } from "./capture";
 import { ICONS } from "./icons";
-import { prepareProceduralBuildings } from "./procedural3d";
+import { clearRegisteredPatterns, prepareProceduralBuildings } from "./procedural3d";
 import type {
   BuildingFeature,
   BuildingProps,
@@ -31,13 +31,29 @@ const SHOWCASE_BOUNDS: [[number, number], [number, number]] = [
   [71.445, 51.137],
 ];
 
-// 100% open-source, keyless vector basemap powered by OpenFreeMap + OpenStreetMap
+// 100% open-source, keyless vector basemaps powered by OpenFreeMap + OpenStreetMap
+const LIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 const DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
 
+type SidebarView = "home" | "building" | "route" | "pin" | "capture";
+type BuildingTab = "info" | "inside" | "entrances";
+
 let map: maplibregl.Map;
-let buildingsData: BuildingsGeoJSON | null = null;
-const buildingsIndex = new Map<string, BuildingFeature>();
+let theme: "light" | "dark" = "light";
 let viewMode: "before" | "after" = "after";
+let activeView: SidebarView = "home";
+let activeBuildingTab: BuildingTab = "info";
+
+let buildingsData: BuildingsGeoJSON | null = null;
+let cachedWays: GeoJSON.FeatureCollection | null = null;
+let cachedEntrances: GeoJSON.FeatureCollection | null = null;
+let cachedBarriers: GeoJSON.FeatureCollection | null = null;
+let cachedLastMile: GeoJSON.FeatureCollection | null = null;
+let cachedPois: GeoJSON.FeatureCollection | null = null;
+let activeDriveFc: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+let activeWalkFc: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+
+const buildingsIndex = new Map<string, BuildingFeature>();
 let selectedOsmId: string | null = null;
 let userMarker: maplibregl.Marker | null = null;
 let userCoords: [number, number] | null = null;
@@ -46,7 +62,8 @@ let draftPinMarker: maplibregl.Marker | null = null;
 
 // Door-to-door routing state
 let routeOriginPickMode = false;
-let routeOrigin: [number, number] = [71.4197, 51.1314]; // Default Left Bank start (Kazmedia / Konaeva)
+let routeOrigin: [number, number] = [71.4197, 51.1314]; // Default start: Konaeva 4
+let routeOriginName = "Ул. Қонаева, 4 (старт)";
 let routeMode: "car_to_door" | "foot" = "car_to_door";
 let activeRouteTarget: {
   osmId?: string | null;
@@ -68,19 +85,27 @@ const layerState: Record<"ways" | "entrances" | "barriers" | "last_mile" | "pois
   pois: true,
 };
 
-const routeCard = document.getElementById("route-card")!;
+// DOM references
+const sidebarEl = document.getElementById("sidebar")!;
+const viewHome = document.getElementById("view-home")!;
+const viewBuilding = document.getElementById("view-building")!;
+const viewRoute = document.getElementById("view-route")!;
+const viewPin = document.getElementById("view-pin")!;
+const viewCapture = document.getElementById("capture-drawer")!;
+
+const inspBadge = document.getElementById("insp-status-badge")!;
+const inspTitle = document.getElementById("insp-title")!;
+const inspSubtitle = document.getElementById("insp-subtitle")!;
+const inspTabBody = document.getElementById("insp-tab-body")!;
+const tabInsideCount = document.getElementById("tab-inside-count")!;
+const tabEntCount = document.getElementById("tab-ent-count")!;
+
+const routeOriginLabel = document.getElementById("route-origin-label")!;
 const routeEngineBadge = document.getElementById("route-engine-badge")!;
 const routeTitleEl = document.getElementById("route-title")!;
 const routeStatsEl = document.getElementById("route-stats")!;
 const routeNotesEl = document.getElementById("route-notes")!;
 
-const inspectorEl = document.getElementById("inspector-panel")!;
-const inspBadge = document.getElementById("insp-status-badge")!;
-const inspTitle = document.getElementById("insp-title")!;
-const inspSubtitle = document.getElementById("insp-subtitle")!;
-const inspBody = document.getElementById("insp-body")!;
-
-const pinDrawer = document.getElementById("pin-drawer")!;
 const pinCoordDisplay = document.getElementById("pin-coord-display")!;
 const pinRefLabel = document.getElementById("pin-ref-label")!;
 const pinRefInput = document.getElementById("pin-ref-input") as HTMLInputElement;
@@ -98,10 +123,19 @@ const pickToastText = document.getElementById("pick-toast-text")!;
 
 const openDataModal = document.getElementById("open-data-modal")!;
 const changelogList = document.getElementById("changelog-list")!;
-
 const cardModal = document.getElementById("card-modal")!;
 const cardModalImg = document.getElementById("card-modal-img") as HTMLImageElement;
 const cardDownloadLink = document.getElementById("card-download-link") as HTMLAnchorElement;
+
+function showSidebarView(view: SidebarView): void {
+  activeView = view;
+  sidebarEl.classList.remove("collapsed");
+  viewHome.classList.toggle("hidden", view !== "home");
+  viewBuilding.classList.toggle("hidden", view !== "building");
+  viewRoute.classList.toggle("hidden", view !== "route");
+  viewPin.classList.toggle("hidden", view !== "pin");
+  viewCapture.classList.toggle("hidden", view !== "capture");
+}
 
 function openCardModal(url: string): void {
   cardModalImg.src = url;
@@ -116,23 +150,20 @@ cardModal.addEventListener("click", (ev) => {
   if (ev.target === cardModal) cardModal.classList.add("hidden");
 });
 
-document.getElementById("close-inspector-btn")?.addEventListener("click", () => {
-  inspectorEl.classList.add("hidden");
-  setSelectedHighlight(null);
-});
-
 const capture = new CaptureController({
+  onOpenView: () => showSidebarView("capture"),
+  onCloseView: () => showSidebarView(selectedOsmId ? "building" : "home"),
   onSelectBuilding: (osmId, fly) => {
     selectBuildingById(osmId, Boolean(fly), false);
   },
   onUserLocation: (lon, lat) => {
     showUserMarker(lon, lat);
-    map.flyTo({ center: [lon, lat], zoom: 17.2, pitch: 58, duration: 900 });
+    map.flyTo({ center: [lon, lat], zoom: 17.2, pitch: 54, duration: 900 });
   },
   onPickModeChange: (active) => {
     if (active) {
       pinPickMode = false;
-      pinDrawer.classList.add("hidden");
+      routeOriginPickMode = false;
       pickToastText.textContent = "Кликните по зданию на карте, чтобы привязать 3D-съёмку";
     }
     map.getCanvas().style.cursor = active ? "crosshair" : "";
@@ -150,6 +181,8 @@ const capture = new CaptureController({
 function showUserMarker(lon: number, lat: number): void {
   userCoords = [lon, lat];
   routeOrigin = [lon, lat];
+  routeOriginName = `Моё место (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
+  routeOriginLabel.textContent = routeOriginName;
   if (!userMarker) {
     const el = document.createElement("div");
     el.className = "user-gps-dot";
@@ -193,10 +226,7 @@ function setViewMode(mode: "before" | "after"): void {
   if (!map || !map.getLayer("buildings-osm-grey")) return;
   const isAfter = mode === "after";
 
-  map.setFilter(
-    "buildings-osm-grey",
-    isAfter ? ["!=", ["get", "is_digitized"], true] : ["all"]
-  );
+  map.setFilter("buildings-osm-grey", isAfter ? ["!=", ["get", "is_digitized"], true] : ["all"]);
   map.setLayoutProperty("buildings-ground-floor", "visibility", isAfter ? "visible" : "none");
   map.setLayoutProperty("buildings-facade-3d", "visibility", isAfter ? "visible" : "none");
   map.setLayoutProperty("buildings-roof-cap", "visibility", isAfter ? "visible" : "none");
@@ -225,212 +255,206 @@ function formatAccessRu(access: LastMilePoint["access"]): string {
   return m[access] || access;
 }
 
-function renderInspector(props: BuildingProps): void {
-  pinDrawer.classList.add("hidden");
-  capture.close();
-  inspectorEl.classList.remove("hidden");
+/* ---------- 2GIS-Style Tabbed Building Card ---------- */
+
+function renderBuildingCard(props: BuildingProps, tab: BuildingTab = activeBuildingTab): void {
+  activeBuildingTab = tab;
+  showSidebarView("building");
+
   inspTitle.textContent = props.display_name || props.osm_id;
   inspSubtitle.textContent = props.address || props.osm_id;
 
+  const p = props.passport;
   const exactPts = props.last_mile_points || [];
   const exactEntrances = exactPts.filter((pt) => pt.kind === "entrance");
+  const signageList = p?.ground_floor.signage || [];
+  const bizPins = exactPts.filter((pt) => pt.kind === "business_entry");
 
-  const exactPointsHtml = exactPts.length
-    ? `
-      <div class="insp-section">
-        <div class="section-label">Точки последней мили (${exactPts.length})</div>
-        <div class="list-stack">
-          ${exactPts
-            .map((pt) => {
-              const km = kindMeta(pt.kind);
-              return `
-                <div class="list-row">
-                  <div>
-                    <div class="row-head">
-                      <span class="inline-icon">${km.icon}</span>
-                      <strong>${km.label}${pt.ref ? ` ${esc(pt.ref)}` : ""}</strong>
-                      ${pt.flats ? `<span class="muted mono-text">кв. ${esc(pt.flats)}</span>` : ""}
-                    </div>
-                    ${pt.note ? `<div class="muted">${esc(pt.note)}</div>` : ""}
-                  </div>
-                  <span class="tag-mono">${formatAccessRu(pt.access)}</span>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      </div>
-    `
-    : "";
+  const insideTotal = signageList.length + bizPins.length;
+  const entTotal = Math.max(exactEntrances.length, p?.logistics.entrances.length || 0);
 
-  const entranceRouteButtons = exactEntrances.length
-    ? `<div class="ent-route-row">${exactEntrances
-        .map(
-          (pt) =>
-            `<button class="btn-secondary btn-sm insp-ent-route" data-ref="${esc(
-              pt.ref
-            )}" type="button">${ICONS.route}<span>Подъезд ${esc(pt.ref)}</span></button>`
-        )
-        .join("")}</div>`
-    : "";
+  tabInsideCount.textContent = String(insideTotal);
+  tabEntCount.textContent = String(entTotal);
 
-  if (props.is_digitized && props.passport) {
-    const p = props.passport;
-    inspBadge.textContent = "Оцифрован · 3D-паспорт и логистика";
-    inspBadge.className = "status-dot-label is-live";
-
-    const signageHtml = p.ground_floor.signage.length
-      ? `<div class="list-stack">${p.ground_floor.signage
-          .map(
-            (s) =>
-              `<div class="list-row"><strong>${esc(s.name)}</strong><span class="tag-mono">${esc(
-                s.category
-              )} · ${s.floor} эт.</span></div>`
-          )
-          .join("")}</div>`
-      : `<div class="muted">${
-          p.ground_floor.has_commercial ? "Коммерческий 1-й этаж (вывески уточняются)" : "Жилой 1-й этаж"
-        }</div>`;
-
-    const barriersHtml = p.logistics.barriers.length
-      ? p.logistics.barriers
-          .map(
-            (b) =>
-              `<div class="note-line note-warn"><span class="inline-icon">${ICONS.alert}</span><span>${esc(
-                b.note || `${b.kind} (${b.access})`
-              )}</span></div>`
-          )
-          .join("")
-      : "";
-
-    inspBody.innerHTML = `
-      ${
-        p.meta.preview_url
-          ? `<img class="preview-thumb" src="${p.meta.preview_url}" alt="Заблюренный кадр фасада" />`
-          : ""
-      }
-
-      <div class="action-stack">
-        <button id="insp-route-btn" class="btn-primary" type="button">${ICONS.route}<span>Маршрут до подъезда</span></button>
-        ${entranceRouteButtons}
-      </div>
-
-      ${p.meta.summary_ru ? `<p class="body-copy">${esc(p.meta.summary_ru)}</p>` : ""}
-
-      <div class="kv-grid">
-        <div class="kv-cell"><span>Этажность</span><strong>${p.levels} эт. / ${p.height_m} м</strong></div>
-        <div class="kv-cell"><span>Материал</span><strong>${esc(p.facade.material)}</strong></div>
-        <div class="kv-cell"><span>Остекление</span><strong>${esc(p.facade.window_style)}</strong></div>
-        <div class="kv-cell"><span>Источник</span><strong>${esc(p.meta.contributor)}</strong></div>
-      </div>
-
-      ${exactPointsHtml}
-
-      ${
-        barriersHtml || p.logistics.dropoff_note
-          ? `<div class="insp-section">
-              <div class="section-label">Подъезд и высадка</div>
-              ${barriersHtml}
-              ${
-                p.logistics.dropoff_note
-                  ? `<div class="note-line note-info"><span class="inline-icon">${ICONS.car}</span><span>${esc(
-                      p.logistics.dropoff_note
-                    )}</span></div>`
-                  : ""
-              }
-            </div>`
-          : ""
-      }
-
-      <div class="insp-section">
-        <div class="section-label">1-й этаж и вывески</div>
-        ${signageHtml}
-      </div>
-
-      <div class="swatch-row">
-        <span class="swatch-chip"><i style="background:${p.facade.primary_color}"></i>${p.facade.primary_color}</span>
-        <span class="swatch-chip"><i style="background:${p.facade.accent_color}"></i>Акцент</span>
-        <span class="swatch-chip"><i style="background:${p.ground_floor.color}"></i>1-й эт.</span>
-      </div>
-
-      <div class="action-stack">
-        <button id="insp-add-pin-btn" class="btn-secondary" type="button">${ICONS.pin}<span>Добавить точку логистики</span></button>
-        <div class="two-col">
-          ${
-            p.meta.card_url
-              ? `<button id="insp-open-card" class="btn-subtle btn-sm" type="button">${ICONS.card}<span>Было / Стало</span></button>`
-              : ""
-          }
-          <button id="insp-update-btn" class="btn-subtle btn-sm" type="button">${ICONS.video}<span>Обновить 3D</span></button>
-        </div>
-      </div>
-    `;
-
-    if (p.meta.card_url) {
-      document.getElementById("insp-open-card")?.addEventListener("click", () => {
-        openCardModal(p.meta.card_url!);
-      });
-    }
+  if (props.is_digitized && p) {
+    inspBadge.textContent = `3D · ${p.levels} эт.`;
+    inspBadge.className = "status-tag is-live";
   } else {
-    inspBadge.textContent = "Базовый контур OSM · нет 3D-паспорта";
-    inspBadge.className = "status-dot-label";
-    inspBody.innerHTML = `
-      <div class="action-stack">
-        <button id="insp-route-btn" class="btn-primary" type="button">${ICONS.route}<span>Маршрут до здания</span></button>
-        ${entranceRouteButtons}
-      </div>
-
-      <p class="body-copy">
-        У этого здания ещё нет фасадного паспорта и размеченных входов. Можно отметить подъезд за 2 клика или снять 15-секундное видео на месте.
-      </p>
-
-      ${exactPointsHtml}
-
-      <div class="kv-grid">
-        <div class="kv-cell"><span>Высота OSM</span><strong>${
-          props.has_osm_height ? `${props.osm_height} м (${props.osm_levels || "?"} эт.)` : "нет данных"
-        }</strong></div>
-        <div class="kv-cell"><span>Фасад OSM</span><strong>${props.has_osm_facade ? "есть" : "нет"}</strong></div>
-        <div class="kv-cell"><span>Тип</span><strong>${esc(props.building_type)}</strong></div>
-        <div class="kv-cell"><span>OSM ID</span><strong>${esc(props.osm_id)}</strong></div>
-      </div>
-
-      <div class="action-stack">
-        <button id="insp-add-pin-btn" class="btn-secondary" type="button">${ICONS.pin}<span>Отметить подъезд / шлагбаум</span></button>
-        <button id="insp-update-btn" class="btn-subtle" type="button">${ICONS.video}<span>Оцифровать 3D-фасад</span></button>
-      </div>
-    `;
+    inspBadge.textContent = props.has_osm_height ? `OSM · ${props.osm_levels || "?"} эт.` : "OSM";
+    inspBadge.className = "status-tag";
   }
 
-  document.getElementById("insp-route-btn")?.addEventListener("click", () => {
-    void buildAndDrawRoute({ osmId: props.osm_id });
+  document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tab);
   });
-  document.querySelectorAll<HTMLButtonElement>(".insp-ent-route").forEach((b) => {
-    b.addEventListener("click", () => {
-      void buildAndDrawRoute({ osmId: props.osm_id, entranceRef: b.dataset.ref || null });
+
+  if (tab === "info") {
+    if (props.is_digitized && p) {
+      const barriersHtml = p.logistics.barriers
+        .map(
+          (b) =>
+            `<div class="note-line note-warn"><span class="inline-icon">${ICONS.alert}</span><span>${esc(
+              b.note || `${b.kind} (${b.access})`
+            )}</span></div>`
+        )
+        .join("");
+
+      inspTabBody.innerHTML = `
+        ${
+          p.meta.preview_url
+            ? `<img class="preview-thumb" src="${p.meta.preview_url}" alt="Заблюренный кадр фасада" />`
+            : ""
+        }
+        ${p.meta.summary_ru ? `<p class="body-copy">${esc(p.meta.summary_ru)}</p>` : ""}
+
+        ${barriersHtml}
+        ${
+          p.logistics.dropoff_note
+            ? `<div class="note-line note-info"><span class="inline-icon">${ICONS.car}</span><span>${esc(
+                p.logistics.dropoff_note
+              )}</span></div>`
+            : ""
+        }
+
+        <div class="kv-grid">
+          <div class="kv-cell"><span>Этажность</span><strong>${p.levels} эт. / ${p.height_m} м</strong></div>
+          <div class="kv-cell"><span>Материал</span><strong>${esc(p.facade.material)}</strong></div>
+          <div class="kv-cell"><span>Остекление</span><strong>${esc(p.facade.window_style)}</strong></div>
+          <div class="kv-cell"><span>Источник</span><strong>${esc(p.meta.contributor)}</strong></div>
+        </div>
+
+        <div class="swatch-row">
+          <span class="swatch-chip"><i style="background:${p.facade.primary_color}"></i>${p.facade.primary_color}</span>
+          <span class="swatch-chip"><i style="background:${p.facade.accent_color}"></i>Акцент</span>
+          <span class="swatch-chip"><i style="background:${p.ground_floor.color}"></i>1-й эт.</span>
+        </div>
+
+        ${
+          p.meta.card_url
+            ? `<button id="insp-open-card" class="btn-secondary" type="button">${ICONS.card}<span>Карточка «Было → Стало»</span></button>`
+            : ""
+        }
+      `;
+      if (p.meta.card_url) {
+        document.getElementById("insp-open-card")?.addEventListener("click", () => {
+          openCardModal(p.meta.card_url!);
+        });
+      }
+    } else {
+      inspTabBody.innerHTML = `
+        <p class="body-copy">
+          Базовый контур OpenStreetMap. Можно отметить точные подъезды и шлагбаумы за 2 клика или оцифровать 3D-фасад по 15-секундному видео.
+        </p>
+        <div class="kv-grid">
+          <div class="kv-cell"><span>Высота OSM</span><strong>${
+            props.has_osm_height ? `${props.osm_height} м (${props.osm_levels || "?"} эт.)` : "нет данных"
+          }</strong></div>
+          <div class="kv-cell"><span>Фасад OSM</span><strong>${props.has_osm_facade ? "есть" : "нет"}</strong></div>
+          <div class="kv-cell"><span>Тип</span><strong>${esc(props.building_type)}</strong></div>
+          <div class="kv-cell"><span>OSM ID</span><strong>${esc(props.osm_id)}</strong></div>
+        </div>
+      `;
+    }
+  } else if (tab === "inside") {
+    const rows: string[] = [];
+    for (const s of signageList) {
+      rows.push(
+        `<div class="list-row">
+          <div class="row-head"><span class="inline-icon">${ICONS.store}</span><strong>${esc(s.name)}</strong></div>
+          <span class="tag-mono">${esc(s.category)} · ${s.floor} эт.</span>
+        </div>`
+      );
+    }
+    for (const bp of bizPins) {
+      rows.push(
+        `<div class="list-row">
+          <div>
+            <div class="row-head"><span class="inline-icon">${ICONS.store}</span><strong>${esc(bp.ref || "Вход в организацию")}</strong></div>
+            ${bp.note ? `<div class="muted">${esc(bp.note)}</div>` : ""}
+          </div>
+          <span class="tag-mono">Точный вход</span>
+        </div>`
+      );
+    }
+    inspTabBody.innerHTML = rows.length
+      ? `<div class="list-stack">${rows.join("")}</div>`
+      : `<p class="body-copy">Организации 1-го этажа пока не отмечены. Добавьте вход в бизнес через «+ Точка» или 3D-съёмку.</p>`;
+  } else {
+    // Tab: Entrances & Courtyard Logistics
+    const entRows: string[] = [];
+    for (const pt of exactEntrances) {
+      entRows.push(
+        `<div class="list-row">
+          <div>
+            <div class="row-head"><span class="inline-icon">${ICONS.door}</span><strong>Подъезд ${esc(pt.ref || "?")}</strong>${
+              pt.flats ? `<span class="muted mono-sm">кв. ${esc(pt.flats)}</span>` : ""
+            }</div>
+            ${pt.note ? `<div class="muted">${esc(pt.note)}</div>` : ""}
+          </div>
+          <button class="btn-secondary btn-xs ent-route-go" data-ref="${esc(pt.ref)}" type="button">Маршрут →</button>
+        </div>`
+      );
+    }
+    if (!exactEntrances.length && p?.logistics.entrances.length) {
+      for (const e of p.logistics.entrances) {
+        entRows.push(
+          `<div class="list-row">
+            <div class="row-head"><span class="inline-icon">${ICONS.door}</span><strong>Подъезд ${esc(e.number)}</strong></div>
+            <span class="tag-mono">${esc(e.side)}${e.has_ramp ? " · пандус" : ""}</span>
+          </div>`
+        );
+      }
+    }
+
+    const otherLm = exactPts.filter((pt) => pt.kind !== "entrance" && pt.kind !== "business_entry");
+    const otherRows = otherLm
+      .map((pt) => {
+        const km = kindMeta(pt.kind);
+        return `<div class="list-row">
+          <div>
+            <div class="row-head"><span class="inline-icon">${km.icon}</span><strong>${km.label}${
+              pt.ref ? ` · ${esc(pt.ref)}` : ""
+            }</strong></div>
+            ${pt.note ? `<div class="muted">${esc(pt.note)}</div>` : ""}
+          </div>
+          <span class="tag-mono">${formatAccessRu(pt.access)}</span>
+        </div>`;
+      })
+      .join("");
+
+    inspTabBody.innerHTML = `
+      ${
+        entRows.length
+          ? `<div class="section-title">Подъезды</div><div class="list-stack">${entRows.join("")}</div>`
+          : `<p class="body-copy">Точные точки подъездов ещё не отмечены.</p>`
+      }
+      ${otherRows ? `<div class="section-title">Двор, шлагбаумы и высадка</div><div class="list-stack">${otherRows}</div>` : ""}
+      <button id="tab-add-entrance-btn" class="btn-secondary" type="button">${ICONS.pin}<span>Добавить подъезд / шлагбаум</span></button>
+    `;
+
+    inspTabBody.querySelectorAll<HTMLButtonElement>(".ent-route-go").forEach((b) => {
+      b.addEventListener("click", () => {
+        void buildAndDrawRoute({ osmId: props.osm_id, entranceRef: b.dataset.ref || null });
+      });
     });
-  });
-  document.getElementById("insp-add-pin-btn")?.addEventListener("click", () => {
-    openPinDrawer(props.osm_id);
-  });
-  document.getElementById("insp-update-btn")?.addEventListener("click", () => {
-    inspectorEl.classList.add("hidden");
-    capture.open(props);
-  });
+    document.getElementById("tab-add-entrance-btn")?.addEventListener("click", () => {
+      openPinView(props.osm_id);
+    });
+  }
 }
 
 function selectBuildingById(osmId: string, fly: boolean, openPanel = true): void {
   const feat = buildingsIndex.get(osmId);
   if (!feat) return;
   setSelectedHighlight(osmId);
-  if (openPanel) renderInspector(feat.properties);
+  if (openPanel) renderBuildingCard(feat.properties, "info");
   if (fly && feat.properties.centroid) {
     map.flyTo({
       center: feat.properties.centroid,
-      zoom: 17.4,
-      pitch: 56,
-      bearing: -18,
-      duration: 900,
+      zoom: 17.3,
+      pitch: 54,
+      bearing: -16,
+      duration: 850,
     });
   }
 }
@@ -460,9 +484,7 @@ function setPinPickMode(active: boolean): void {
   if (active) {
     capture.setPickMode(false);
     routeOriginPickMode = false;
-    pinDrawer.classList.add("hidden");
-    inspectorEl.classList.add("hidden");
-    pickToastText.textContent = "Кликните по стене подъезда, шлагбауму или месту остановки авто";
+    pickToastText.textContent = "Кликните по стене подъезда, шлагбауму или точке высадки";
   }
   pickToast.classList.toggle("hidden", !active);
   map.getCanvas().style.cursor = active ? "crosshair" : "";
@@ -489,10 +511,8 @@ function setPinCoordinate(lon: number, lat: number, osmId?: string | null): void
   submitPinBtn.disabled = false;
 }
 
-function openPinDrawer(prelinkedOsmId?: string | null): void {
-  capture.close();
-  inspectorEl.classList.add("hidden");
-  pinDrawer.classList.remove("hidden");
+function openPinView(prelinkedOsmId?: string | null): void {
+  showSidebarView("pin");
   pinStatusMsg.textContent = "";
   if (prelinkedOsmId) {
     pinCoord = pinCoord ? { ...pinCoord, osmId: prelinkedOsmId } : null;
@@ -504,22 +524,17 @@ function openPinDrawer(prelinkedOsmId?: string | null): void {
 
 function wirePinControls(): void {
   document.getElementById("open-pin-btn")?.addEventListener("click", () => {
-    openPinDrawer(selectedOsmId);
+    openPinView(selectedOsmId);
     if (!pinCoord) setPinPickMode(true);
   });
-  document.getElementById("close-pin-btn")?.addEventListener("click", () => {
-    pinDrawer.classList.add("hidden");
+  document.getElementById("pin-back-btn")?.addEventListener("click", () => {
     setPinPickMode(false);
+    showSidebarView(selectedOsmId ? "building" : "home");
   });
   document.getElementById("btn-pin-pick")?.addEventListener("click", () => setPinPickMode(true));
   document.getElementById("cancel-pick-btn")?.addEventListener("click", () => {
-    if (pinPickMode) {
-      setPinPickMode(false);
-      pinDrawer.classList.remove("hidden");
-    }
-    if (routeOriginPickMode) {
-      setRouteOriginPickMode(false);
-    }
+    if (pinPickMode) setPinPickMode(false);
+    if (routeOriginPickMode) setRouteOriginPickMode(false);
   });
 
   document.getElementById("btn-pin-gps")?.addEventListener("click", () => {
@@ -574,7 +589,11 @@ function wirePinControls(): void {
       draftPinMarker?.remove();
       draftPinMarker = null;
       await reloadAllData();
-      if (saved.osm_id) selectBuildingById(saved.osm_id, false, true);
+      if (saved.osm_id) {
+        selectBuildingById(saved.osm_id, false, false);
+        const feat = buildingsIndex.get(saved.osm_id);
+        if (feat) renderBuildingCard(feat.properties, "entrances");
+      }
     } catch (err) {
       pinStatusMsg.textContent = `Ошибка: ${err instanceof Error ? err.message : String(err)}`;
       submitPinBtn.disabled = false;
@@ -623,14 +642,16 @@ function wireSearch(): void {
         } else {
           searchMarker.setLngLat([lon, lat]);
         }
-        map.flyTo({ center: [lon, lat], zoom: 17.8, pitch: 52, duration: 850 });
+        map.flyTo({ center: [lon, lat], zoom: 17.6, pitch: 52, duration: 850 });
         if (item.type === "building" && item.osm_id) {
-          selectBuildingById(item.osm_id, false, true);
           if (item.matched_entrance?.ref) {
+            selectBuildingById(item.osm_id, false, false);
             void buildAndDrawRoute({
               osmId: item.osm_id,
               entranceRef: item.matched_entrance.ref,
             });
+          } else {
+            selectBuildingById(item.osm_id, false, true);
           }
         }
       });
@@ -663,21 +684,20 @@ function wireSearch(): void {
   });
 }
 
-/* ---------- Door-to-Door Last-Mile Routing ---------- */
+/* ---------- 2GIS-Style A -> B Routing ---------- */
 
 function clearRoute(): void {
   activeRouteTarget = null;
-  routeCard.classList.add("hidden");
+  activeDriveFc = { type: "FeatureCollection", features: [] };
+  activeWalkFc = { type: "FeatureCollection", features: [] };
   while (routeMarkers.length) {
     routeMarkers.pop()?.remove();
   }
-  const emptyFc: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
-  if (map?.getSource("route-drive")) {
-    (map.getSource("route-drive") as maplibregl.GeoJSONSource).setData(emptyFc);
-  }
-  if (map?.getSource("route-walk")) {
-    (map.getSource("route-walk") as maplibregl.GeoJSONSource).setData(emptyFc);
-  }
+  (map?.getSource("route-drive") as maplibregl.GeoJSONSource)?.setData(activeDriveFc);
+  (map?.getSource("route-walk") as maplibregl.GeoJSONSource)?.setData(activeWalkFc);
+  routeTitleEl.textContent = "Выберите дом или подъезд";
+  routeStatsEl.innerHTML = "";
+  routeNotesEl.innerHTML = "";
 }
 
 function setRouteOriginPickMode(active: boolean): void {
@@ -697,8 +717,7 @@ function formatDist(m: number): string {
 
 function formatDur(s: number): string {
   if (s < 60) return `${Math.max(10, Math.round(s))} сек`;
-  const mins = Math.round(s / 60);
-  return `${mins} мин`;
+  return `${Math.round(s / 60)} мин`;
 }
 
 function addRoutePin(coord: [number, number], label: string, cls: string): void {
@@ -715,8 +734,9 @@ async function buildAndDrawRoute(target: {
   endCoord?: [number, number] | null;
 }): Promise<void> {
   activeRouteTarget = target;
+  showSidebarView("route");
   const origin = userCoords || routeOrigin;
-  routeCard.classList.remove("hidden");
+  routeOriginLabel.textContent = routeOriginName;
   routeTitleEl.textContent = "Расчёт маршрута...";
   routeStatsEl.innerHTML = `<span class="muted">OSRM (дороги) + граф дворовых проходов OSM...</span>`;
   routeNotesEl.innerHTML = "";
@@ -732,20 +752,20 @@ async function buildAndDrawRoute(target: {
       mode: routeMode,
     });
 
-    const driveFc: GeoJSON.FeatureCollection = res.drive_geojson
+    activeDriveFc = res.drive_geojson
       ? {
           type: "FeatureCollection",
           features: [{ type: "Feature", properties: {}, geometry: res.drive_geojson }],
         }
       : { type: "FeatureCollection", features: [] };
 
-    const walkFc: GeoJSON.FeatureCollection = {
+    activeWalkFc = {
       type: "FeatureCollection",
       features: [{ type: "Feature", properties: {}, geometry: res.walk_geojson }],
     };
 
-    (map.getSource("route-drive") as maplibregl.GeoJSONSource)?.setData(driveFc);
-    (map.getSource("route-walk") as maplibregl.GeoJSONSource)?.setData(walkFc);
+    (map.getSource("route-drive") as maplibregl.GeoJSONSource)?.setData(activeDriveFc);
+    (map.getSource("route-walk") as maplibregl.GeoJSONSource)?.setData(activeWalkFc);
 
     while (routeMarkers.length) routeMarkers.pop()?.remove();
     addRoutePin(origin, "А", "route-pin-start");
@@ -768,8 +788,8 @@ async function buildAndDrawRoute(target: {
       new maplibregl.LngLatBounds(allCoords[0], allCoords[0])
     );
     map.fitBounds(bounds, {
-      padding: { top: 120, bottom: 120, left: 70, right: 420 },
-      pitch: 50,
+      padding: { top: 90, bottom: 90, left: window.innerWidth > 768 ? 430 : 40, right: 80 },
+      pitch: 48,
       duration: 850,
     });
 
@@ -778,14 +798,14 @@ async function buildAndDrawRoute(target: {
       : "";
     routeEngineBadge.textContent =
       res.engine === "osrm+local_osm_walkway"
-        ? "OSRM + OSM дворы"
+        ? "OSRM (авто) + граф дворов OSM (пешком)"
         : "Локальный граф OSM";
     routeTitleEl.textContent = `${res.target.title}${entLabel}`;
 
     if (res.mode === "car_to_door") {
       routeStatsEl.innerHTML = `
         <div class="route-metric">
-          <span class="route-metric-label">${ICONS.car} Авто до высадки</span>
+          <span class="route-metric-label">${ICONS.car} Авто до точки высадки</span>
           <strong>${formatDist(res.summary.drive_distance_m)} · ${formatDur(res.summary.drive_duration_s)}</strong>
         </div>
         <div class="route-metric">
@@ -823,67 +843,24 @@ async function buildAndDrawRoute(target: {
   }
 }
 
-function wireRouteControls(): void {
-  document.getElementById("close-route-btn")?.addEventListener("click", () => clearRoute());
-  document.getElementById("route-mode-car")?.addEventListener("click", () => {
-    routeMode = "car_to_door";
-    document.getElementById("route-mode-car")?.classList.add("active");
-    document.getElementById("route-mode-foot")?.classList.remove("active");
-    if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
-  });
-  document.getElementById("route-mode-foot")?.addEventListener("click", () => {
-    routeMode = "foot";
-    document.getElementById("route-mode-foot")?.classList.add("active");
-    document.getElementById("route-mode-car")?.classList.remove("active");
-    if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
-  });
-  document.getElementById("route-pick-origin")?.addEventListener("click", () => {
-    setRouteOriginPickMode(true);
-  });
-}
+/* ---------- Map Layer Attachment (Reusable across Light <-> Dark Theme Switches) ---------- */
 
-/* ---------- Open Data Transparency Modal ---------- */
+function attachAllLayersToMap(): void {
+  if (!buildingsData || !cachedWays || !cachedEntrances || !cachedBarriers || !cachedLastMile || !cachedPois) {
+    return;
+  }
 
-function wireOpenDataModal(): void {
-  document.getElementById("open-data-btn")?.addEventListener("click", async () => {
-    openDataModal.classList.remove("hidden");
-    changelogList.textContent = "Загружаем публичный журнал...";
-    try {
-      const entries = await fetchChangelog();
-      if (!entries.length) {
-        changelogList.innerHTML = `<div class="muted" style="padding:10px">Журнал пуст.</div>`;
-        return;
-      }
-      changelogList.innerHTML = entries
-        .map(
-          (e) => `
-          <div class="log-row">
-            <div>
-              <strong>${esc(e.summary)}</strong>
-              <div class="muted">${esc(e.contributor)} · ${esc(e.source)}</div>
-            </div>
-            <span class="log-time">${esc(e.created_at.replace("T", " ").slice(0, 16))}</span>
-          </div>
-        `
-        )
-        .join("");
-    } catch (err) {
-      changelogList.textContent = `Ошибка загрузки: ${String(err)}`;
-    }
-  });
+  // Hide OpenFreeMap Liberty's built-in 3D buildings so there is zero Z-fighting with ours
+  if (map.getLayer("building-3d")) {
+    map.setLayoutProperty("building-3d", "visibility", "none");
+  }
 
-  document.getElementById("close-open-data-modal")?.addEventListener("click", () => {
-    openDataModal.classList.add("hidden");
-  });
-  openDataModal.addEventListener("click", (ev) => {
-    if (ev.target === openDataModal) openDataModal.classList.add("hidden");
-  });
-}
+  clearRegisteredPatterns();
+  buildingsData = prepareProceduralBuildings(map, buildingsData);
 
-/* ---------- Map Layers ---------- */
-
-function initShowcaseBoundaryLayer(): void {
+  const isDark = theme === "dark";
   const [[w, s], [e, n]] = SHOWCASE_BOUNDS;
+
   map.addSource("showcase-bbox", {
     type: "geojson",
     data: {
@@ -908,32 +885,21 @@ function initShowcaseBoundaryLayer(): void {
     type: "line",
     source: "showcase-bbox",
     paint: {
-      "line-color": "#FFFFFF",
-      "line-width": 1.2,
+      "line-color": isDark ? "#FFFFFF" : "#1C9A4B",
+      "line-width": 1.3,
       "line-dasharray": [4, 4],
-      "line-opacity": 0.22,
+      "line-opacity": isDark ? 0.22 : 0.38,
     },
   });
-}
 
-function addMapLayers(
-  buildings: BuildingsGeoJSON,
-  ways: GeoJSON.FeatureCollection,
-  entrances: GeoJSON.FeatureCollection,
-  barriers: GeoJSON.FeatureCollection,
-  lastMile: GeoJSON.FeatureCollection,
-  pois: GeoJSON.FeatureCollection
-): void {
-  initShowcaseBoundaryLayer();
-
-  map.addSource("ways", { type: "geojson", data: ways });
-  map.addSource("buildings", { type: "geojson", data: buildings as unknown as GeoJSON.GeoJSON });
-  map.addSource("entrances", { type: "geojson", data: entrances });
-  map.addSource("barriers", { type: "geojson", data: barriers });
-  map.addSource("last_mile", { type: "geojson", data: lastMile });
-  map.addSource("pois", { type: "geojson", data: pois });
-  map.addSource("route-drive", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-  map.addSource("route-walk", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  map.addSource("ways", { type: "geojson", data: cachedWays });
+  map.addSource("buildings", { type: "geojson", data: buildingsData as unknown as GeoJSON.GeoJSON });
+  map.addSource("entrances", { type: "geojson", data: cachedEntrances });
+  map.addSource("barriers", { type: "geojson", data: cachedBarriers });
+  map.addSource("last_mile", { type: "geojson", data: cachedLastMile });
+  map.addSource("pois", { type: "geojson", data: cachedPois });
+  map.addSource("route-drive", { type: "geojson", data: activeDriveFc });
+  map.addSource("route-walk", { type: "geojson", data: activeWalkFc });
 
   // 0. Last-mile courtyard driveways & pedestrian walkways
   map.addLayer({
@@ -941,10 +907,11 @@ function addMapLayers(
     type: "line",
     source: "ways",
     filter: ["==", ["get", "category"], "driveway"],
+    layout: { visibility: layerState.ways ? "visible" : "none" },
     paint: {
-      "line-color": "#7A8694",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 1, 17, 2.6],
-      "line-opacity": 0.42,
+      "line-color": isDark ? "#7A8694" : "#94A3B8",
+      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 1, 17, 2.8],
+      "line-opacity": isDark ? 0.42 : 0.65,
     },
   });
 
@@ -953,58 +920,53 @@ function addMapLayers(
     type: "line",
     source: "ways",
     filter: ["==", ["get", "category"], "footway"],
+    layout: { visibility: layerState.ways ? "visible" : "none" },
     paint: {
-      "line-color": "#5EEAD4",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.8, 17, 1.8],
-      "line-dasharray": [2.5, 2.5],
-      "line-opacity": 0.45,
+      "line-color": isDark ? "#5EEAD4" : "#1C9A4B",
+      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.9, 17, 2],
+      "line-dasharray": [2.5, 2.2],
+      "line-opacity": isDark ? 0.48 : 0.55,
     },
   });
 
-  // 1. Matte architectural carbon-grey OSM baseline buildings
+  // 1. Baseline OSM buildings (warm architectural light grey in Day mode like 2GIS; matte carbon in Night mode)
   map.addLayer({
     id: "buildings-osm-grey",
     type: "fill-extrusion",
     source: "buildings",
-    filter: ["!=", ["get", "is_digitized"], true],
+    filter: viewMode === "after" ? ["!=", ["get", "is_digitized"], true] : ["all"],
     paint: {
-      "fill-extrusion-color": [
-        "interpolate",
-        ["linear"],
-        ["get", "osm_height"],
-        6,
-        "#252830",
-        25,
-        "#2E323C",
-        60,
-        "#383D49",
-      ],
+      "fill-extrusion-color": isDark
+        ? ["interpolate", ["linear"], ["get", "osm_height"], 6, "#252830", 25, "#2F343E", 60, "#3A404D"]
+        : ["interpolate", ["linear"], ["get", "osm_height"], 6, "#E2DDD5", 25, "#D6D1C7", 60, "#C9C3B8"],
       "fill-extrusion-height": ["get", "osm_height"],
       "fill-extrusion-base": 0,
-      "fill-extrusion-opacity": 0.9,
+      "fill-extrusion-opacity": isDark ? 0.9 : 0.92,
       "fill-extrusion-vertical-gradient": true,
     },
   });
 
-  // 2. Subtle hairline base outline for digitized buildings (no neon glow)
+  // 2. Digitized outline
   map.addLayer({
     id: "buildings-digitized-outline",
     type: "line",
     source: "buildings",
     filter: ["==", ["get", "is_digitized"], true],
+    layout: { visibility: viewMode === "after" ? "visible" : "none" },
     paint: {
-      "line-color": "#FFFFFF",
+      "line-color": isDark ? "#FFFFFF" : "#1C9A4B",
       "line-width": 1.2,
-      "line-opacity": 0.28,
+      "line-opacity": isDark ? 0.25 : 0.45,
     },
   });
 
-  // 3. Digitized building ground-floor plinth
+  // 3. Ground-floor plinth
   map.addLayer({
     id: "buildings-ground-floor",
     type: "fill-extrusion",
     source: "buildings",
     filter: ["all", ["==", ["get", "is_digitized"], true], [">", ["get", "ground_height"], 0]],
+    layout: { visibility: viewMode === "after" ? "visible" : "none" },
     paint: {
       "fill-extrusion-color": ["get", "ground_color"],
       "fill-extrusion-base": 0,
@@ -1014,12 +976,13 @@ function addMapLayers(
     },
   });
 
-  // 4. Digitized building parametric facade shaft
+  // 4. Procedural 3D facade shaft
   map.addLayer({
     id: "buildings-facade-3d",
     type: "fill-extrusion",
     source: "buildings",
     filter: ["==", ["get", "is_digitized"], true],
+    layout: { visibility: viewMode === "after" ? "visible" : "none" },
     paint: {
       "fill-extrusion-pattern": ["get", "facade_pattern"],
       "fill-extrusion-base": ["get", "ground_height"],
@@ -1035,6 +998,7 @@ function addMapLayers(
     type: "fill-extrusion",
     source: "buildings",
     filter: ["==", ["get", "is_digitized"], true],
+    layout: { visibility: viewMode === "after" ? "visible" : "none" },
     paint: {
       "fill-extrusion-color": ["get", "roof_color"],
       "fill-extrusion-base": ["max", 1, ["-", ["get", "render_height"], 0.7]],
@@ -1043,48 +1007,67 @@ function addMapLayers(
     },
   });
 
-  // 6. Selected building crisp white outline
+  // 6. Selected building highlight
   map.addLayer({
     id: "buildings-selected-outline",
     type: "line",
     source: "buildings",
-    filter: ["==", ["get", "osm_id"], "__none__"],
+    filter: selectedOsmId ? ["==", ["get", "osm_id"], selectedOsmId] : ["==", ["get", "osm_id"], "__none__"],
     paint: {
-      "line-color": "#FFFFFF",
-      "line-width": 2.6,
+      "line-color": isDark ? "#FFFFFF" : "#1C9A4B",
+      "line-width": 3,
     },
   });
 
-  // 7. Entrances layer
+  // 7. Entrances circles + 2GIS-style entrance number labels right on the map!
   map.addLayer({
     id: "layer-entrances",
     type: "circle",
     source: "entrances",
+    layout: { visibility: layerState.entrances ? "visible" : "none" },
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3, 17, 6.5],
-      "circle-color": "#34C77B",
-      "circle-stroke-color": "#0C0D0F",
-      "circle-stroke-width": 1.6,
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3.5, 16.5, 8.5],
+      "circle-color": "#1C9A4B",
+      "circle-stroke-color": "#FFFFFF",
+      "circle-stroke-width": 1.8,
     },
   });
 
-  // 8. Barriers / lift gates layer
+  map.addLayer({
+    id: "layer-entrances-label",
+    type: "symbol",
+    source: "entrances",
+    minzoom: 15.6,
+    layout: {
+      visibility: layerState.entrances ? "visible" : "none",
+      "text-field": ["get", "ref"],
+      "text-font": ["Noto Sans Bold"],
+      "text-size": 10.5,
+      "text-allow-overlap": true,
+    },
+    paint: {
+      "text-color": "#FFFFFF",
+    },
+  });
+
+  // 8. Barriers / lift gates
   map.addLayer({
     id: "layer-barriers",
     type: "circle",
     source: "barriers",
+    layout: { visibility: layerState.barriers ? "visible" : "none" },
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.6, 17, 5.5],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.8, 17, 6],
       "circle-color": [
         "match",
         ["get", "access"],
         "delivery_ok",
-        "#4DA3FF",
+        "#2563EB",
         "private",
-        "#E05252",
-        "#E5953A",
+        "#DC2626",
+        "#D97706",
       ],
-      "circle-stroke-color": "#0C0D0F",
+      "circle-stroke-color": "#FFFFFF",
       "circle-stroke-width": 1.4,
     },
   });
@@ -1095,45 +1078,67 @@ function addMapLayers(
     type: "circle",
     source: "last_mile",
     filter: ["in", ["get", "kind"], ["literal", ["dropoff", "passage"]]],
+    layout: { visibility: layerState.last_mile ? "visible" : "none" },
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3.5, 17, 7],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 4, 17, 7.5],
       "circle-color": [
         "match",
         ["get", "kind"],
         "dropoff",
-        "#4DA3FF",
+        "#2563EB",
         "passage",
-        "#C4B5FD",
-        "#94A3B8",
+        "#7C3AED",
+        "#64748B",
       ],
       "circle-stroke-color": "#FFFFFF",
-      "circle-stroke-width": 1.6,
+      "circle-stroke-width": 1.8,
     },
   });
 
-  // 10. POIs & ground-floor signage layer
+  // 10. POIs & 1st-floor organizations + clean labels on high zoom
   map.addLayer({
     id: "layer-pois",
     type: "circle",
     source: "pois",
+    layout: { visibility: layerState.pois ? "visible" : "none" },
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.2, 17, 4.5],
-      "circle-color": "#CBD5E1",
-      "circle-stroke-color": "#0C0D0F",
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.4, 17, 4.8],
+      "circle-color": isDark ? "#38BDF8" : "#0F766E",
+      "circle-stroke-color": "#FFFFFF",
       "circle-stroke-width": 1.2,
     },
   });
 
-  // 11. Active Door-to-Door Route: Car leg + Pedestrian tail
+  map.addLayer({
+    id: "layer-pois-label",
+    type: "symbol",
+    source: "pois",
+    minzoom: 16.8,
+    layout: {
+      visibility: layerState.pois ? "visible" : "none",
+      "text-field": ["get", "name"],
+      "text-font": ["Noto Sans Regular"],
+      "text-size": 11,
+      "text-offset": [0, 1.25],
+      "text-anchor": "top",
+    },
+    paint: {
+      "text-color": isDark ? "#E2E8F0" : "#1E293B",
+      "text-halo-color": isDark ? "#0F172A" : "#FFFFFF",
+      "text-halo-width": 1.4,
+    },
+  });
+
+  // 11. Active Door-to-Door Route: Car leg (blue) + Walking tail (dashed green)
   map.addLayer({
     id: "route-drive-casing",
     type: "line",
     source: "route-drive",
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
-      "line-color": "#0C0D0F",
-      "line-width": 8,
-      "line-opacity": 0.65,
+      "line-color": "#FFFFFF",
+      "line-width": 8.5,
+      "line-opacity": isDark ? 0.35 : 0.85,
     },
   });
   map.addLayer({
@@ -1142,8 +1147,8 @@ function addMapLayers(
     source: "route-drive",
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
-      "line-color": "#4DA3FF",
-      "line-width": 4.2,
+      "line-color": isDark ? "#4DA3FF" : "#2563EB",
+      "line-width": 4.8,
       "line-opacity": 0.96,
     },
   });
@@ -1153,13 +1158,15 @@ function addMapLayers(
     source: "route-walk",
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
-      "line-color": "#34C77B",
-      "line-width": 3.6,
-      "line-dasharray": [1.5, 1.8],
+      "line-color": isDark ? "#34C77B" : "#1C9A4B",
+      "line-width": 4,
+      "line-dasharray": [1.6, 1.8],
       "line-opacity": 0.98,
     },
   });
+}
 
+function wireMapInteractions(): void {
   const interactiveLayers = [
     "buildings-facade-3d",
     "buildings-roof-cap",
@@ -1168,39 +1175,46 @@ function addMapLayers(
   ];
   const pointLayers = ["layer-last_mile", "layer-entrances", "layer-barriers"];
 
-  for (const lid of [...interactiveLayers, ...pointLayers]) {
-    map.on("mouseenter", lid, () => {
-      if (!capture.isPickMode() && !pinPickMode && !routeOriginPickMode) {
-        map.getCanvas().style.cursor = "pointer";
-      }
-    });
-    map.on("mouseleave", lid, () => {
-      if (!capture.isPickMode() && !pinPickMode && !routeOriginPickMode) {
-        map.getCanvas().style.cursor = "";
-      }
-    });
-  }
+  map.on("mousemove", (ev) => {
+    if (capture.isPickMode() || pinPickMode || routeOriginPickMode) {
+      map.getCanvas().style.cursor = "crosshair";
+      return;
+    }
+    const existing = [...interactiveLayers, ...pointLayers].filter((id) => map.getLayer(id));
+    if (!existing.length) return;
+    const hits = map.queryRenderedFeatures(ev.point, { layers: existing });
+    map.getCanvas().style.cursor = hits.length ? "pointer" : "";
+  });
 
   map.on("click", (ev) => {
     if (routeOriginPickMode) {
       routeOrigin = [ev.lngLat.lng, ev.lngLat.lat];
       userCoords = null;
+      routeOriginName = `Точка на карте (${ev.lngLat.lat.toFixed(4)}, ${ev.lngLat.lng.toFixed(4)})`;
+      routeOriginLabel.textContent = routeOriginName;
       setRouteOriginPickMode(false);
       if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
       return;
     }
 
+    const existingInteractive = interactiveLayers.filter((id) => map.getLayer(id));
+    const existingPoints = pointLayers.filter((id) => map.getLayer(id));
+
     if (pinPickMode) {
-      const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
+      const hits = existingInteractive.length
+        ? map.queryRenderedFeatures(ev.point, { layers: existingInteractive })
+        : [];
       const linkedOsm = hits[0]?.properties?.osm_id ? String(hits[0].properties.osm_id) : null;
       setPinPickMode(false);
-      pinDrawer.classList.remove("hidden");
+      showSidebarView("pin");
       setPinCoordinate(ev.lngLat.lng, ev.lngLat.lat, linkedOsm);
       return;
     }
 
     if (capture.isPickMode()) {
-      const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
+      const hits = existingInteractive.length
+        ? map.queryRenderedFeatures(ev.point, { layers: existingInteractive })
+        : [];
       const top = hits[0];
       if (!top) return;
       const osmId = String(top.properties?.osm_id || "");
@@ -1211,7 +1225,9 @@ function addMapLayers(
       return;
     }
 
-    const pinHits = map.queryRenderedFeatures(ev.point, { layers: pointLayers });
+    const pinHits = existingPoints.length
+      ? map.queryRenderedFeatures(ev.point, { layers: existingPoints })
+      : [];
     if (pinHits.length) {
       const props = pinHits[0].properties || {};
       const coords = (pinHits[0].geometry as GeoJSON.Point).coordinates as [number, number];
@@ -1240,12 +1256,16 @@ function addMapLayers(
         )
         .addTo(map);
       if (props.osm_id && buildingsIndex.has(String(props.osm_id))) {
-        selectBuildingById(String(props.osm_id), false, true);
+        selectBuildingById(String(props.osm_id), false, false);
+        const feat = buildingsIndex.get(String(props.osm_id));
+        if (feat) renderBuildingCard(feat.properties, "entrances");
       }
       return;
     }
 
-    const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
+    const hits = existingInteractive.length
+      ? map.queryRenderedFeatures(ev.point, { layers: existingInteractive })
+      : [];
     const top = hits[0];
     if (!top) return;
     const osmId = String(top.properties?.osm_id || "");
@@ -1253,7 +1273,7 @@ function addMapLayers(
     if (!feat) return;
 
     setSelectedHighlight(osmId);
-    renderInspector(feat.properties);
+    renderBuildingCard(feat.properties, "info");
   });
 }
 
@@ -1269,24 +1289,57 @@ async function reloadAllData(): Promise<void> {
     fetchLayer("pois"),
   ]);
 
+  cachedWays = ways;
+  cachedEntrances = entrances;
+  cachedBarriers = barriers;
+  cachedLastMile = lastMile;
+  cachedPois = pois;
+
   buildingsData = prepareProceduralBuildings(map, rawBuildings);
   buildingsIndex.clear();
   for (const f of buildingsData.features) {
     buildingsIndex.set(f.properties.osm_id, f);
   }
 
+  // Update home coverage & recent captures feed
   const covText = document.getElementById("coverage-text")!;
+  const covPct = document.getElementById("coverage-pct-label")!;
   const covFill = document.getElementById("coverage-fill")!;
   const vlmBadge = document.getElementById("vlm-badge");
+  const recentList = document.getElementById("recent-list")!;
+
   const lmCount = stats.community_added.total_last_mile_points || 0;
-  covText.textContent = `3D ${stats.digitized_buildings}/${stats.total_buildings} · точки +${lmCount} · проезды ${
+  covPct.textContent = `${stats.coverage_pct}%`;
+  covText.textContent = `${stats.digitized_buildings} из ${stats.total_buildings} домов в 3D · +${lmCount} точек логистики · ${
     (stats.osm_baseline as { ways?: number }).ways || 0
-  }`;
-  covFill.style.width = `${Math.max(3, stats.coverage_pct)}%`;
+  } проездов`;
+  covFill.style.width = `${Math.max(4, stats.coverage_pct)}%`;
+
   if (vlmBadge) {
     vlmBadge.textContent =
       health.vlm_mode === "local_color_fallback" ? "VLM: локальный" : health.vlm_mode;
   }
+
+  recentList.innerHTML = stats.recent_captures
+    .slice(0, 6)
+    .map(
+      (rc) => `
+      <button class="list-row list-row-btn recent-jump" data-osm="${esc(rc.osm_id)}" type="button">
+        <div>
+          <strong>${esc(rc.name)}</strong>
+          <div class="muted">${esc(rc.address || rc.osm_id)}</div>
+        </div>
+        <span class="tag-mono">${rc.levels} эт.</span>
+      </button>
+    `
+    )
+    .join("");
+
+  recentList.querySelectorAll<HTMLButtonElement>(".recent-jump").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (b.dataset.osm) selectBuildingById(b.dataset.osm, true, true);
+    });
+  });
 
   if (map.getSource("buildings")) {
     (map.getSource("buildings") as maplibregl.GeoJSONSource).setData(
@@ -1298,17 +1351,108 @@ async function reloadAllData(): Promise<void> {
     (map.getSource("last_mile") as maplibregl.GeoJSONSource).setData(lastMile);
     (map.getSource("pois") as maplibregl.GeoJSONSource).setData(pois);
   } else {
-    addMapLayers(buildingsData, ways, entrances, barriers, lastMile, pois);
+    attachAllLayersToMap();
   }
 
-  if (selectedOsmId && buildingsIndex.has(selectedOsmId)) {
-    renderInspector(buildingsIndex.get(selectedOsmId)!.properties);
+  if (selectedOsmId && activeView === "building" && buildingsIndex.has(selectedOsmId)) {
+    renderBuildingCard(buildingsIndex.get(selectedOsmId)!.properties, activeBuildingTab);
   }
 }
 
-function wireHudControls(): void {
+/* ---------- Theme Switcher (Daylight 2GIS <-> Night) & Controls ---------- */
+
+function switchTheme(next: "light" | "dark"): void {
+  if (theme === next) return;
+  theme = next;
+  document.documentElement.dataset.theme = next;
+  document.getElementById("theme-icon-moon")?.classList.toggle("hidden", next === "dark");
+  document.getElementById("theme-icon-sun")?.classList.toggle("hidden", next === "light");
+
+  map.setStyle(next === "light" ? LIGHT_STYLE_URL : DARK_STYLE_URL);
+  map.once("style.load", () => {
+    attachAllLayersToMap();
+  });
+}
+
+function wireControls(): void {
+  document.getElementById("brand-home-btn")?.addEventListener("click", () => {
+    showSidebarView("home");
+    setSelectedHighlight(null);
+  });
+
+  document.getElementById("sidebar-collapse-btn")?.addEventListener("click", () => {
+    sidebarEl.classList.toggle("collapsed");
+  });
+
+  document.getElementById("building-back-btn")?.addEventListener("click", () => {
+    showSidebarView("home");
+    setSelectedHighlight(null);
+  });
+
+  document.getElementById("insp-route-btn")?.addEventListener("click", () => {
+    if (selectedOsmId) void buildAndDrawRoute({ osmId: selectedOsmId });
+  });
+  document.getElementById("insp-add-pin-btn")?.addEventListener("click", () => {
+    openPinView(selectedOsmId);
+  });
+  document.getElementById("insp-update-btn")?.addEventListener("click", () => {
+    const feat = selectedOsmId ? buildingsIndex.get(selectedOsmId) : null;
+    capture.open(feat?.properties);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (!selectedOsmId) return;
+      const feat = buildingsIndex.get(selectedOsmId);
+      if (feat) renderBuildingCard(feat.properties, b.dataset.tab as BuildingTab);
+    });
+  });
+
+  // Route panel controls
+  document.getElementById("quick-route-btn")?.addEventListener("click", () => {
+    showSidebarView("route");
+    if (!activeRouteTarget && selectedOsmId) {
+      void buildAndDrawRoute({ osmId: selectedOsmId });
+    }
+  });
+  document.getElementById("route-back-btn")?.addEventListener("click", () => {
+    showSidebarView(selectedOsmId ? "building" : "home");
+  });
+  document.getElementById("clear-route-btn")?.addEventListener("click", () => clearRoute());
+  document.getElementById("route-mode-car")?.addEventListener("click", () => {
+    routeMode = "car_to_door";
+    document.getElementById("route-mode-car")?.classList.add("active");
+    document.getElementById("route-mode-foot")?.classList.remove("active");
+    if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
+  });
+  document.getElementById("route-mode-foot")?.addEventListener("click", () => {
+    routeMode = "foot";
+    document.getElementById("route-mode-foot")?.classList.add("active");
+    document.getElementById("route-mode-car")?.classList.remove("active");
+    if (activeRouteTarget) void buildAndDrawRoute(activeRouteTarget);
+  });
+  document.getElementById("route-pick-origin")?.addEventListener("click", () => {
+    setRouteOriginPickMode(true);
+  });
+
+  // Top-right map controls
   document.getElementById("mode-before")?.addEventListener("click", () => setViewMode("before"));
   document.getElementById("mode-after")?.addEventListener("click", () => setViewMode("after"));
+  document.getElementById("theme-toggle-btn")?.addEventListener("click", () => {
+    switchTheme(theme === "light" ? "dark" : "light");
+  });
+
+  document.getElementById("locate-me-btn")?.addEventListener("click", () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        showUserMarker(pos.coords.longitude, pos.coords.latitude);
+        map.flyTo({ center: [pos.coords.longitude, pos.coords.latitude], zoom: 17, pitch: 48, duration: 850 });
+      },
+      () => {},
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  });
 
   const layersBtn = document.getElementById("layers-toggle-btn")!;
   const layersPopover = document.getElementById("layers-popover")!;
@@ -1334,14 +1478,18 @@ function wireHudControls(): void {
       btn.classList.toggle("active", layerState[key]);
       const checkEl = btn.querySelector(".row-check");
       if (checkEl) checkEl.textContent = layerState[key] ? "Вкл" : "Выкл";
-
-      const activeTotal = Object.values(layerState).filter(Boolean).length;
-      layersCount.textContent = String(activeTotal);
+      layersCount.textContent = String(Object.values(layerState).filter(Boolean).length);
 
       const vis = layerState[key] ? "visible" : "none";
       if (key === "ways") {
         if (map.getLayer("layer-ways-driveway")) map.setLayoutProperty("layer-ways-driveway", "visibility", vis);
         if (map.getLayer("layer-ways-footway")) map.setLayoutProperty("layer-ways-footway", "visibility", vis);
+      } else if (key === "entrances") {
+        if (map.getLayer("layer-entrances")) map.setLayoutProperty("layer-entrances", "visibility", vis);
+        if (map.getLayer("layer-entrances-label")) map.setLayoutProperty("layer-entrances-label", "visibility", vis);
+      } else if (key === "pois") {
+        if (map.getLayer("layer-pois")) map.setLayoutProperty("layer-pois", "visibility", vis);
+        if (map.getLayer("layer-pois-label")) map.setLayoutProperty("layer-pois-label", "visibility", vis);
       } else {
         const lid = `layer-${key}`;
         if (map.getLayer(lid)) map.setLayoutProperty(lid, "visibility", vis);
@@ -1349,36 +1497,71 @@ function wireHudControls(): void {
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>(".quick-btn[data-fly]").forEach((btn) => {
+  // Home landmark tiles
+  document.querySelectorAll<HTMLButtonElement>(".landmark-tile[data-fly]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.fly!;
       if (target === "overview") {
-        map.flyTo({ center: ASTANA_CENTER, zoom: 15.1, pitch: 56, bearing: -20, duration: 900 });
+        map.flyTo({ center: ASTANA_CENTER, zoom: 15.2, pitch: 54, bearing: -18, duration: 900 });
         return;
       }
       selectBuildingById(target, true, true);
     });
+  });
+
+  // Open Data Modal
+  document.getElementById("open-data-btn")?.addEventListener("click", async () => {
+    openDataModal.classList.remove("hidden");
+    changelogList.textContent = "Загружаем публичный журнал...";
+    try {
+      const entries = await fetchChangelog();
+      if (!entries.length) {
+        changelogList.innerHTML = `<div class="muted" style="padding:10px">Журнал пуст.</div>`;
+        return;
+      }
+      changelogList.innerHTML = entries
+        .map(
+          (e) => `
+          <div class="list-row">
+            <div>
+              <strong>${esc(e.summary)}</strong>
+              <div class="muted">${esc(e.contributor)} · ${esc(e.source)}</div>
+            </div>
+            <span class="log-time">${esc(e.created_at.replace("T", " ").slice(0, 16))}</span>
+          </div>
+        `
+        )
+        .join("");
+    } catch (err) {
+      changelogList.textContent = `Ошибка загрузки: ${String(err)}`;
+    }
+  });
+
+  document.getElementById("close-open-data-modal")?.addEventListener("click", () => {
+    openDataModal.classList.add("hidden");
+  });
+  openDataModal.addEventListener("click", (ev) => {
+    if (ev.target === openDataModal) openDataModal.classList.add("hidden");
   });
 }
 
 function bootstrap(): void {
   map = new maplibregl.Map({
     container: "map",
-    style: DARK_STYLE_URL,
+    style: LIGHT_STYLE_URL,
     center: ASTANA_CENTER,
-    zoom: 15.3,
-    pitch: 55,
-    bearing: -20,
+    zoom: 15.4,
+    pitch: 54,
+    bearing: -18,
     antialias: true,
-    maxPitch: 78,
+    maxPitch: 75,
   });
 
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
-  wireHudControls();
+  wireControls();
   wirePinControls();
   wireSearch();
-  wireOpenDataModal();
-  wireRouteControls();
+  wireMapInteractions();
 
   map.on("load", () => {
     void reloadAllData().catch((err) => {

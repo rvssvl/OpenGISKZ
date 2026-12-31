@@ -3,6 +3,10 @@ import type { BuildingFeature, BuildingsGeoJSON, FacadeSpec } from "./types";
 
 const registeredPatterns = new Set<string>();
 
+export function clearRegisteredPatterns(): void {
+  registeredPatterns.clear();
+}
+
 function sanitizeKey(v: string): string {
   return v.replace(/[^a-zA-Z0-9_-]/g, "");
 }

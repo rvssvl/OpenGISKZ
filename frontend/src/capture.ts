@@ -2,6 +2,8 @@ import { fetchJob, fetchNearestBuildings, submitCapture } from "./api";
 import type { BuildingProps, CaptureJobStatus, NearestCandidate } from "./types";
 
 export interface CaptureControllerDeps {
+  onOpenView?: () => void;
+  onCloseView?: () => void;
   onSelectBuilding: (osmId: string, fly?: boolean) => void;
   onUserLocation: (lon: number, lat: number) => void;
   onPickModeChange: (active: boolean) => void;
@@ -76,6 +78,7 @@ export class CaptureController {
   }
 
   open(preselected?: BuildingProps): void {
+    this.deps.onOpenView?.();
     this.drawer.classList.remove("hidden");
     this.setPickMode(false);
     if (preselected) {
@@ -83,9 +86,10 @@ export class CaptureController {
     }
   }
 
-  close(): void {
+  close(notify = true): void {
     this.drawer.classList.add("hidden");
     this.setPickMode(false);
+    if (notify) this.deps.onCloseView?.();
   }
 
   isPickMode(): boolean {
@@ -96,13 +100,11 @@ export class CaptureController {
     this.pickMode = active;
     this.deps.onPickModeChange(active);
     this.pickToast.classList.toggle("hidden", !active);
-    if (active) {
-      this.drawer.classList.add("hidden");
-    }
   }
 
   handleMapPickedBuilding(props: BuildingProps): void {
     this.setPickMode(false);
+    this.deps.onOpenView?.();
     this.drawer.classList.remove("hidden");
     this.setSelectedBuilding(props.osm_id, props.display_name || props.address || props.osm_id);
     this.geoStatus.textContent = "Дом выбран вручную на карте — погрешность GPS исключена.";
