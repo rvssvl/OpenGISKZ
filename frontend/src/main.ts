@@ -13,6 +13,7 @@ import {
   searchPlaces,
 } from "./api";
 import { CaptureController } from "./capture";
+import { ICONS } from "./icons";
 import { prepareProceduralBuildings } from "./procedural3d";
 import type {
   BuildingFeature,
@@ -47,14 +48,12 @@ let draftPinMarker: maplibregl.Marker | null = null;
 let routeOriginPickMode = false;
 let routeOrigin: [number, number] = [71.4197, 51.1314]; // Default Left Bank start (Kazmedia / Konaeva)
 let routeMode: "car_to_door" | "foot" = "car_to_door";
-let activeRouteTarget: { osmId?: string | null; entranceRef?: string | null; endCoord?: [number, number] | null } | null = null;
+let activeRouteTarget: {
+  osmId?: string | null;
+  entranceRef?: string | null;
+  endCoord?: [number, number] | null;
+} | null = null;
 const routeMarkers: maplibregl.Marker[] = [];
-
-const routeCard = document.getElementById("route-card")!;
-const routeEngineBadge = document.getElementById("route-engine-badge")!;
-const routeTitleEl = document.getElementById("route-title")!;
-const routeStatsEl = document.getElementById("route-stats")!;
-const routeNotesEl = document.getElementById("route-notes")!;
 
 // Last-mile 2-tap pin placer state
 let pinPickMode = false;
@@ -68,6 +67,12 @@ const layerState: Record<"ways" | "entrances" | "barriers" | "last_mile" | "pois
   last_mile: true,
   pois: true,
 };
+
+const routeCard = document.getElementById("route-card")!;
+const routeEngineBadge = document.getElementById("route-engine-badge")!;
+const routeTitleEl = document.getElementById("route-title")!;
+const routeStatsEl = document.getElementById("route-stats")!;
+const routeNotesEl = document.getElementById("route-notes")!;
 
 const inspectorEl = document.getElementById("inspector-panel")!;
 const inspBadge = document.getElementById("insp-status-badge")!;
@@ -128,7 +133,7 @@ const capture = new CaptureController({
     if (active) {
       pinPickMode = false;
       pinDrawer.classList.add("hidden");
-      pickToastText.textContent = "Кликни по нужному дому на карте, чтобы привязать 3D-съёмку";
+      pickToastText.textContent = "Кликните по зданию на карте, чтобы привязать 3D-съёмку";
     }
     map.getCanvas().style.cursor = active ? "crosshair" : "";
   },
@@ -167,6 +172,10 @@ function esc(s: string): string {
   });
 }
 
+function stripLeadingEmoji(text: string): string {
+  return text.replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, "").trim();
+}
+
 function setSelectedHighlight(osmId: string | null): void {
   selectedOsmId = osmId;
   if (!map || !map.getLayer("buildings-selected-outline")) return;
@@ -191,93 +200,106 @@ function setViewMode(mode: "before" | "after"): void {
   map.setLayoutProperty("buildings-ground-floor", "visibility", isAfter ? "visible" : "none");
   map.setLayoutProperty("buildings-facade-3d", "visibility", isAfter ? "visible" : "none");
   map.setLayoutProperty("buildings-roof-cap", "visibility", isAfter ? "visible" : "none");
-  map.setLayoutProperty("buildings-digitized-glow", "visibility", isAfter ? "visible" : "none");
+  map.setLayoutProperty("buildings-digitized-outline", "visibility", isAfter ? "visible" : "none");
 }
 
-function formatLastMileKind(kind: LastMileKind): string {
-  const mapRu: Record<LastMileKind, string> = {
-    entrance: "🚪 Подъезд",
-    barrier: "🚧 Шлагбаум",
-    dropoff: "🚕 Высадка авто",
-    passage: "🚶 Калитка / проход",
-    business_entry: "🏪 Вход в бизнес",
+function kindMeta(kind: LastMileKind): { icon: string; label: string } {
+  const m: Record<LastMileKind, { icon: string; label: string }> = {
+    entrance: { icon: ICONS.door, label: "Подъезд" },
+    barrier: { icon: ICONS.barrier, label: "Шлагбаум" },
+    dropoff: { icon: ICONS.car, label: "Высадка авто" },
+    passage: { icon: ICONS.walk, label: "Калитка / проход" },
+    business_entry: { icon: ICONS.store, label: "Вход в бизнес" },
   };
-  return mapRu[kind] || kind;
+  return m[kind] || { icon: ICONS.pin, label: kind };
 }
 
 function formatAccessRu(access: LastMilePoint["access"]): string {
   const m: Record<LastMilePoint["access"], string> = {
     yes: "свободно",
-    delivery_ok: "такси/доставка ок",
+    delivery_ok: "доставка ок",
     customers: "клиентам",
-    private: "закрыто",
-    no_cars: "двор без машин",
+    private: "по пропускам",
+    no_cars: "без машин",
   };
   return m[access] || access;
 }
 
 function renderInspector(props: BuildingProps): void {
+  pinDrawer.classList.add("hidden");
+  capture.close();
   inspectorEl.classList.remove("hidden");
   inspTitle.textContent = props.display_name || props.osm_id;
-  inspSubtitle.textContent = props.address || `OSM ${props.osm_id}`;
+  inspSubtitle.textContent = props.address || props.osm_id;
 
   const exactPts = props.last_mile_points || [];
+  const exactEntrances = exactPts.filter((pt) => pt.kind === "entrance");
+
   const exactPointsHtml = exactPts.length
     ? `
-      <div class="insp-block">
-        <h4>Точные точки «последней мили» (${exactPts.length})</h4>
-        <div class="lm-list">
+      <div class="insp-section">
+        <div class="section-label">Точки последней мили (${exactPts.length})</div>
+        <div class="list-stack">
           ${exactPts
-            .map(
-              (pt) => `
-              <div class="lm-row">
-                <div>
-                  <strong>${formatLastMileKind(pt.kind)} ${esc(pt.ref || "")}</strong>
-                  ${pt.flats ? `<span class="muted"> · кв. ${esc(pt.flats)}</span>` : ""}
-                  ${pt.note ? `<div class="muted">${esc(pt.note)}</div>` : ""}
+            .map((pt) => {
+              const km = kindMeta(pt.kind);
+              return `
+                <div class="list-row">
+                  <div>
+                    <div class="row-head">
+                      <span class="inline-icon">${km.icon}</span>
+                      <strong>${km.label}${pt.ref ? ` ${esc(pt.ref)}` : ""}</strong>
+                      ${pt.flats ? `<span class="muted mono-text">кв. ${esc(pt.flats)}</span>` : ""}
+                    </div>
+                    ${pt.note ? `<div class="muted">${esc(pt.note)}</div>` : ""}
+                  </div>
+                  <span class="tag-mono">${formatAccessRu(pt.access)}</span>
                 </div>
-                <span class="lm-access">${formatAccessRu(pt.access)}</span>
-              </div>
-            `
-            )
+              `;
+            })
             .join("")}
         </div>
       </div>
     `
     : "";
 
+  const entranceRouteButtons = exactEntrances.length
+    ? `<div class="ent-route-row">${exactEntrances
+        .map(
+          (pt) =>
+            `<button class="btn-secondary btn-sm insp-ent-route" data-ref="${esc(
+              pt.ref
+            )}" type="button">${ICONS.route}<span>Подъезд ${esc(pt.ref)}</span></button>`
+        )
+        .join("")}</div>`
+    : "";
+
   if (props.is_digitized && props.passport) {
     const p = props.passport;
-    inspBadge.textContent = "ОЦИФРОВАН · 3D + ЛОГИСТИКА";
-    inspBadge.className = "status-pill status-live";
-
-    const entrancesHtml = p.logistics.entrances.length
-      ? p.logistics.entrances
-          .map(
-            (e) =>
-              `<span class="pill-item">П${esc(e.number)} (${esc(e.side)}${
-                e.has_ramp ? " · пандус" : ""
-              })</span>`
-          )
-          .join("")
-      : `<span class="muted">Пока не отмечены</span>`;
+    inspBadge.textContent = "Оцифрован · 3D-паспорт и логистика";
+    inspBadge.className = "status-dot-label is-live";
 
     const signageHtml = p.ground_floor.signage.length
-      ? p.ground_floor.signage
+      ? `<div class="list-stack">${p.ground_floor.signage
           .map(
             (s) =>
-              `<div class="sign-row"><strong>${esc(s.name)}</strong><span class="muted">${esc(
+              `<div class="list-row"><strong>${esc(s.name)}</strong><span class="tag-mono">${esc(
                 s.category
               )} · ${s.floor} эт.</span></div>`
           )
-          .join("")
-      : `<span class="muted">${
+          .join("")}</div>`
+      : `<div class="muted">${
           p.ground_floor.has_commercial ? "Коммерческий 1-й этаж (вывески уточняются)" : "Жилой 1-й этаж"
-        }</span>`;
+        }</div>`;
 
     const barriersHtml = p.logistics.barriers.length
       ? p.logistics.barriers
-          .map((b) => `<div class="warn-row">🚧 ${esc(b.kind)} · ${esc(b.note || b.access)}</div>`)
+          .map(
+            (b) =>
+              `<div class="note-line note-warn"><span class="inline-icon">${ICONS.alert}</span><span>${esc(
+                b.note || `${b.kind} (${b.access})`
+              )}</span></div>`
+          )
           .join("")
       : "";
 
@@ -287,55 +309,60 @@ function renderInspector(props: BuildingProps): void {
           ? `<img class="preview-thumb" src="${p.meta.preview_url}" alt="Заблюренный кадр фасада" />`
           : ""
       }
-      ${p.meta.summary_ru ? `<p class="summary-text">${esc(p.meta.summary_ru)}</p>` : ""}
+
+      <div class="action-stack">
+        <button id="insp-route-btn" class="btn-primary" type="button">${ICONS.route}<span>Маршрут до подъезда</span></button>
+        ${entranceRouteButtons}
+      </div>
+
+      ${p.meta.summary_ru ? `<p class="body-copy">${esc(p.meta.summary_ru)}</p>` : ""}
+
+      <div class="kv-grid">
+        <div class="kv-cell"><span>Этажность</span><strong>${p.levels} эт. / ${p.height_m} м</strong></div>
+        <div class="kv-cell"><span>Материал</span><strong>${esc(p.facade.material)}</strong></div>
+        <div class="kv-cell"><span>Остекление</span><strong>${esc(p.facade.window_style)}</strong></div>
+        <div class="kv-cell"><span>Источник</span><strong>${esc(p.meta.contributor)}</strong></div>
+      </div>
 
       ${exactPointsHtml}
 
-      <div class="insp-block">
-        <h4>Подъезды и высадка (паспорт)</h4>
-        <div class="pill-wrap">${entrancesHtml}</div>
-        ${barriersHtml}
-        ${
-          p.logistics.dropoff_note
-            ? `<div class="dropoff-note">🚕 ${esc(p.logistics.dropoff_note)}</div>`
-            : ""
-        }
-      </div>
+      ${
+        barriersHtml || p.logistics.dropoff_note
+          ? `<div class="insp-section">
+              <div class="section-label">Подъезд и высадка</div>
+              ${barriersHtml}
+              ${
+                p.logistics.dropoff_note
+                  ? `<div class="note-line note-info"><span class="inline-icon">${ICONS.car}</span><span>${esc(
+                      p.logistics.dropoff_note
+                    )}</span></div>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
 
-      <div class="insp-block">
-        <h4>1-й этаж и вывески</h4>
+      <div class="insp-section">
+        <div class="section-label">1-й этаж и вывески</div>
         ${signageHtml}
       </div>
 
-      <div class="stat-grid">
-        <div class="stat-card"><span>Этажность</span><strong>${p.levels} эт. (~${p.height_m} м)</strong></div>
-        <div class="stat-card"><span>Материал</span><strong>${esc(p.facade.material)}</strong></div>
-        <div class="stat-card"><span>Окна</span><strong>${esc(p.facade.window_style)}</strong></div>
-        <div class="stat-card"><span>Источник</span><strong>${esc(p.meta.contributor)}</strong></div>
+      <div class="swatch-row">
+        <span class="swatch-chip"><i style="background:${p.facade.primary_color}"></i>${p.facade.primary_color}</span>
+        <span class="swatch-chip"><i style="background:${p.facade.accent_color}"></i>Акцент</span>
+        <span class="swatch-chip"><i style="background:${p.ground_floor.color}"></i>1-й эт.</span>
       </div>
 
-      <div class="insp-actions">
-        <button id="insp-route-btn" class="btn-primary" type="button">🧭 Маршрут до подъезда</button>
-        ${
-          exactPts.some((pt) => pt.kind === "entrance")
-            ? `<div class="pill-wrap">${exactPts
-                .filter((pt) => pt.kind === "entrance")
-                .map(
-                  (pt) =>
-                    `<button class="btn-secondary btn-sm insp-ent-route" data-ref="${esc(
-                      pt.ref
-                    )}" type="button">🧭 → Подъезд ${esc(pt.ref)}</button>`
-                )
-                .join("")}</div>`
-            : ""
-        }
-        <button id="insp-add-pin-btn" class="btn-secondary" type="button">📍 + Отметить подъезд / шлагбаум / высадку</button>
-        ${
-          p.meta.card_url
-            ? `<button id="insp-open-card" class="btn-ghost" type="button">Карточка «Было → Стало»</button>`
-            : ""
-        }
-        <button id="insp-update-btn" class="btn-ghost" type="button">🎥 Обновить 3D-фасад (15 сек)</button>
+      <div class="action-stack">
+        <button id="insp-add-pin-btn" class="btn-secondary" type="button">${ICONS.pin}<span>Добавить точку логистики</span></button>
+        <div class="two-col">
+          ${
+            p.meta.card_url
+              ? `<button id="insp-open-card" class="btn-subtle btn-sm" type="button">${ICONS.card}<span>Было / Стало</span></button>`
+              : ""
+          }
+          <button id="insp-update-btn" class="btn-subtle btn-sm" type="button">${ICONS.video}<span>Обновить 3D</span></button>
+        </div>
       </div>
     `;
 
@@ -345,27 +372,32 @@ function renderInspector(props: BuildingProps): void {
       });
     }
   } else {
-    inspBadge.textContent = "OSM · НЕ ХВАТАЕТ ТОЧЕК ВХОДА";
-    inspBadge.className = "status-pill";
+    inspBadge.textContent = "Базовый контур OSM · нет 3D-паспорта";
+    inspBadge.className = "status-dot-label";
     inspBody.innerHTML = `
-      <p class="summary-text">
-        У этого дома пока нет точных точек подъездов и 3D-паспорта. Отметь подъезд/шлагбаум за 2 тапа или сними 15-сек видео!
+      <div class="action-stack">
+        <button id="insp-route-btn" class="btn-primary" type="button">${ICONS.route}<span>Маршрут до здания</span></button>
+        ${entranceRouteButtons}
+      </div>
+
+      <p class="body-copy">
+        У этого здания ещё нет фасадного паспорта и размеченных входов. Можно отметить подъезд за 2 клика или снять 15-секундное видео на месте.
       </p>
+
       ${exactPointsHtml}
-      <div class="stat-grid">
-        <div class="stat-card"><span>Высота OSM</span><strong>${
+
+      <div class="kv-grid">
+        <div class="kv-cell"><span>Высота OSM</span><strong>${
           props.has_osm_height ? `${props.osm_height} м (${props.osm_levels || "?"} эт.)` : "нет данных"
         }</strong></div>
-        <div class="stat-card"><span>Фасад OSM</span><strong>${
-          props.has_osm_facade ? "есть" : "нет данных"
-        }</strong></div>
-        <div class="stat-card"><span>Тип</span><strong>${esc(props.building_type)}</strong></div>
-        <div class="stat-card"><span>ID</span><strong>${esc(props.osm_id)}</strong></div>
+        <div class="kv-cell"><span>Фасад OSM</span><strong>${props.has_osm_facade ? "есть" : "нет"}</strong></div>
+        <div class="kv-cell"><span>Тип</span><strong>${esc(props.building_type)}</strong></div>
+        <div class="kv-cell"><span>OSM ID</span><strong>${esc(props.osm_id)}</strong></div>
       </div>
-      <div class="insp-actions">
-        <button id="insp-route-btn" class="btn-primary" type="button">🧭 Маршрут до дома</button>
-        <button id="insp-add-pin-btn" class="btn-secondary" type="button">📍 + Отметить подъезд / шлагбаум</button>
-        <button id="insp-update-btn" class="btn-ghost" type="button">🎥 Оцифровать 3D-фасад (15 сек)</button>
+
+      <div class="action-stack">
+        <button id="insp-add-pin-btn" class="btn-secondary" type="button">${ICONS.pin}<span>Отметить подъезд / шлагбаум</span></button>
+        <button id="insp-update-btn" class="btn-subtle" type="button">${ICONS.video}<span>Оцифровать 3D-фасад</span></button>
       </div>
     `;
   }
@@ -382,6 +414,7 @@ function renderInspector(props: BuildingProps): void {
     openPinDrawer(props.osm_id);
   });
   document.getElementById("insp-update-btn")?.addEventListener("click", () => {
+    inspectorEl.classList.add("hidden");
     capture.open(props);
   });
 }
@@ -395,7 +428,7 @@ function selectBuildingById(osmId: string, fly: boolean, openPanel = true): void
     map.flyTo({
       center: feat.properties.centroid,
       zoom: 17.4,
-      pitch: 58,
+      pitch: 56,
       bearing: -18,
       duration: 900,
     });
@@ -410,10 +443,10 @@ function updatePinKindUI(kind: LastMileKind): void {
     b.classList.toggle("active", b.dataset.kind === kind);
   });
   const labels: Record<LastMileKind, { label: string; ph: string; showFlats: boolean }> = {
-    entrance: { label: "Номер подъезда (например: 3)", ph: "3", showFlats: true },
+    entrance: { label: "Номер подъезда", ph: "Например: 3", showFlats: true },
     barrier: { label: "Название / сторона шлагбаума", ph: "Въезд со стороны Достык", showFlats: false },
     dropoff: { label: "Ориентир точки высадки", ph: "Карман у 2-го подъезда", showFlats: false },
-    passage: { label: "Тип прохода / калитки", ph: "Сквозная арка на Сауран", showFlats: false },
+    passage: { label: "Описание прохода / калитки", ph: "Сквозная арка на Сауран", showFlats: false },
     business_entry: { label: "Название бизнеса на 1-м этаже", ph: "Coffee Boom", showFlats: false },
   };
   const cfg = labels[kind];
@@ -426,9 +459,10 @@ function setPinPickMode(active: boolean): void {
   pinPickMode = active;
   if (active) {
     capture.setPickMode(false);
+    routeOriginPickMode = false;
     pinDrawer.classList.add("hidden");
     inspectorEl.classList.add("hidden");
-    pickToastText.textContent = "Кликни точно по стене подъезда, шлагбауму или месту остановки такси";
+    pickToastText.textContent = "Кликните по стене подъезда, шлагбауму или месту остановки авто";
   }
   pickToast.classList.toggle("hidden", !active);
   map.getCanvas().style.cursor = active ? "crosshair" : "";
@@ -446,23 +480,23 @@ function setPinCoordinate(lon: number, lat: number, osmId?: string | null): void
   pinCoordDisplay.classList.remove("hidden");
   pinCoordDisplay.innerHTML = `
     <div>
-      <div class="target-kicker">Точка на карте зафиксирована</div>
-      <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>
-      ${pinCoord.osmId ? `<span class="muted"> · ${esc(pinCoord.osmId)}</span>` : ""}
+      <div class="target-kicker">Координата зафиксирована</div>
+      <strong class="mono-text">${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>
+      ${pinCoord.osmId ? `<span class="muted mono-text"> · ${esc(pinCoord.osmId)}</span>` : ""}
     </div>
-    <span class="badge-ok">✓ Точка</span>
+    <span class="badge-ok">Ок</span>
   `;
   submitPinBtn.disabled = false;
 }
 
 function openPinDrawer(prelinkedOsmId?: string | null): void {
   capture.close();
+  inspectorEl.classList.add("hidden");
   pinDrawer.classList.remove("hidden");
   pinStatusMsg.textContent = "";
   if (prelinkedOsmId) {
     pinCoord = pinCoord ? { ...pinCoord, osmId: prelinkedOsmId } : null;
   }
-  // If no coordinate yet, immediately offer 1-tap map pick
   if (!pinCoord) {
     submitPinBtn.disabled = true;
   }
@@ -471,7 +505,6 @@ function openPinDrawer(prelinkedOsmId?: string | null): void {
 function wirePinControls(): void {
   document.getElementById("open-pin-btn")?.addEventListener("click", () => {
     openPinDrawer(selectedOsmId);
-    // Straight into map-pick mode on first open for effortless 2-tap UX
     if (!pinCoord) setPinPickMode(true);
   });
   document.getElementById("close-pin-btn")?.addEventListener("click", () => {
@@ -491,19 +524,19 @@ function wirePinControls(): void {
 
   document.getElementById("btn-pin-gps")?.addEventListener("click", () => {
     if (!navigator.geolocation) {
-      pinStatusMsg.textContent = "GPS недоступен — ткни точку на карте.";
+      pinStatusMsg.textContent = "GPS недоступен — укажите точку на карте.";
       return;
     }
-    pinStatusMsg.textContent = "Берём точную GPS-точку...";
+    pinStatusMsg.textContent = "Определяем GPS-координату...";
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         showUserMarker(pos.coords.longitude, pos.coords.latitude);
         setPinCoordinate(pos.coords.longitude, pos.coords.latitude, selectedOsmId);
         map.flyTo({ center: [pos.coords.longitude, pos.coords.latitude], zoom: 18, pitch: 45, duration: 800 });
-        pinStatusMsg.textContent = `GPS взят (±${Math.round(pos.coords.accuracy)} м).`;
+        pinStatusMsg.textContent = `GPS получен (±${Math.round(pos.coords.accuracy)} м).`;
       },
       (err) => {
-        pinStatusMsg.textContent = `GPS ошибка: ${err.message}. Ткни точку на карте.`;
+        pinStatusMsg.textContent = `Ошибка GPS: ${err.message}. Укажите точку на карте.`;
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
@@ -532,7 +565,7 @@ function wirePinControls(): void {
         note: pinNoteInput.value.trim() || undefined,
         contributor: pinContributorInput.value.trim() || "Житель Астаны",
       });
-      pinStatusMsg.textContent = `✓ Сохранено (${saved.id}) и добавлено в экспорт OpenStreetMap (.osc)!`;
+      pinStatusMsg.textContent = `Сохранено (${saved.id}) и добавлено в экспорт OpenStreetMap (.osc).`;
       pinRefInput.value = "";
       pinFlatsInput.value = "";
       pinNoteInput.value = "";
@@ -568,9 +601,9 @@ function wireSearch(): void {
       row.type = "button";
       row.className = "search-item";
       const badges: string[] = [];
-      if (item.matched_entrance?.exact) badges.push(`<span class="s-badge s-ok">Точный подъезд</span>`);
-      if (item.dropoff_coordinates) badges.push(`<span class="s-badge s-sky">Есть точка высадки</span>`);
-      if (item.barrier_warning) badges.push(`<span class="s-badge s-warn">🚧 Шлагбаум</span>`);
+      if (item.matched_entrance?.exact) badges.push(`<span class="s-badge s-ok">Подъезд</span>`);
+      if (item.dropoff_coordinates) badges.push(`<span class="s-badge s-sky">Высадка</span>`);
+      if (item.barrier_warning) badges.push(`<span class="s-badge s-warn">Шлагбаум</span>`);
 
       row.innerHTML = `
         <div class="search-item-top">
@@ -578,7 +611,7 @@ function wireSearch(): void {
           <div class="s-badges">${badges.join("")}</div>
         </div>
         <div class="muted">${esc(item.subtitle)}</div>
-        ${item.dropoff_note ? `<div class="search-dropoff">🚕 ${esc(item.dropoff_note)}</div>` : ""}
+        ${item.dropoff_note ? `<div class="search-dropoff">${esc(item.dropoff_note)}</div>` : ""}
       `;
       row.addEventListener("click", () => {
         box.classList.add("hidden");
@@ -620,7 +653,7 @@ function wireSearch(): void {
       } catch {
         box.classList.add("hidden");
       }
-    }, 200);
+    }, 180);
   });
 
   document.addEventListener("click", (ev) => {
@@ -652,7 +685,7 @@ function setRouteOriginPickMode(active: boolean): void {
   if (active) {
     capture.setPickMode(false);
     setPinPickMode(false);
-    pickToastText.textContent = "Кликни на карте, откуда построить маршрут (точка А)";
+    pickToastText.textContent = "Кликните на карте, чтобы задать точку старта (А)";
   }
   pickToast.classList.toggle("hidden", !active);
   map.getCanvas().style.cursor = active ? "crosshair" : "";
@@ -684,8 +717,8 @@ async function buildAndDrawRoute(target: {
   activeRouteTarget = target;
   const origin = userCoords || routeOrigin;
   routeCard.classList.remove("hidden");
-  routeTitleEl.textContent = "Строим маршрут...";
-  routeStatsEl.innerHTML = `<span class="muted">Считаем дорогу (OSRM) + пеший проход по двору (OSM)...</span>`;
+  routeTitleEl.textContent = "Расчёт маршрута...";
+  routeStatsEl.innerHTML = `<span class="muted">OSRM (дороги) + граф дворовых проходов OSM...</span>`;
   routeNotesEl.innerHTML = "";
 
   try {
@@ -699,7 +732,6 @@ async function buildAndDrawRoute(target: {
       mode: routeMode,
     });
 
-    // Render GeoJSON lines
     const driveFc: GeoJSON.FeatureCollection = res.drive_geojson
       ? {
           type: "FeatureCollection",
@@ -715,19 +747,17 @@ async function buildAndDrawRoute(target: {
     (map.getSource("route-drive") as maplibregl.GeoJSONSource)?.setData(driveFc);
     (map.getSource("route-walk") as maplibregl.GeoJSONSource)?.setData(walkFc);
 
-    // Markers: Start (A), Drop-off (🚕), Entrance Door (🚪)
     while (routeMarkers.length) routeMarkers.pop()?.remove();
     addRoutePin(origin, "А", "route-pin-start");
     if (res.target.dropoff_coord) {
-      addRoutePin(res.target.dropoff_coord, "🚕", "route-pin-dropoff");
+      addRoutePin(res.target.dropoff_coord, "P", "route-pin-dropoff");
     }
     addRoutePin(
       res.target.door_coord,
-      res.target.entrance_ref ? `П${res.target.entrance_ref}` : "🚪",
+      res.target.entrance_ref ? `П${res.target.entrance_ref}` : "Б",
       "route-pin-door"
     );
 
-    // Fit map cleanly around full route
     const allCoords: [number, number][] = [origin, res.target.door_coord];
     if (res.drive_geojson) {
       for (const c of res.drive_geojson.coordinates) allCoords.push([c[0], c[1]]);
@@ -737,38 +767,54 @@ async function buildAndDrawRoute(target: {
       (b, c) => b.extend(c),
       new maplibregl.LngLatBounds(allCoords[0], allCoords[0])
     );
-    map.fitBounds(bounds, { padding: { top: 130, bottom: 130, left: 70, right: 440 }, pitch: 52, duration: 900 });
+    map.fitBounds(bounds, {
+      padding: { top: 120, bottom: 120, left: 70, right: 420 },
+      pitch: 50,
+      duration: 850,
+    });
 
-    // Render HUD summary
     const entLabel = res.target.entrance_ref
       ? ` · Подъезд ${res.target.entrance_ref}${res.target.flats ? ` (кв. ${res.target.flats})` : ""}`
       : "";
     routeEngineBadge.textContent =
       res.engine === "osrm+local_osm_walkway"
-        ? "OSRM (авто) + OSM дворы (пешком)"
-        : "Локальный граф OSM (дворы и тротуары)";
+        ? "OSRM + OSM дворы"
+        : "Локальный граф OSM";
     routeTitleEl.textContent = `${res.target.title}${entLabel}`;
 
     if (res.mode === "car_to_door") {
       routeStatsEl.innerHTML = `
-        <div class="route-pill route-pill-drive">🚗 Авто до высадки: <strong>${formatDist(
-          res.summary.drive_distance_m
-        )} · ~${formatDur(res.summary.drive_duration_s)}</strong></div>
-        <div class="route-pill route-pill-walk">🚶 Пешком до двери: <strong>${formatDist(
-          res.summary.walk_distance_m
-        )} · ~${formatDur(res.summary.walk_duration_s)}</strong></div>
+        <div class="route-metric">
+          <span class="route-metric-label">${ICONS.car} Авто до высадки</span>
+          <strong>${formatDist(res.summary.drive_distance_m)} · ${formatDur(res.summary.drive_duration_s)}</strong>
+        </div>
+        <div class="route-metric">
+          <span class="route-metric-label">${ICONS.walk} Пешком до двери</span>
+          <strong>${formatDist(res.summary.walk_distance_m)} · ${formatDur(res.summary.walk_duration_s)}</strong>
+        </div>
       `;
     } else {
       routeStatsEl.innerHTML = `
-        <div class="route-pill route-pill-walk">🚶 Пеший маршрут по тротуарам: <strong>${formatDist(
-          res.summary.walk_distance_m
-        )} · ~${formatDur(res.summary.walk_duration_s)}</strong></div>
+        <div class="route-metric">
+          <span class="route-metric-label">${ICONS.walk} Пеший маршрут</span>
+          <strong>${formatDist(res.summary.walk_distance_m)} · ${formatDur(res.summary.walk_duration_s)}</strong>
+        </div>
       `;
     }
 
     const notesHtml = [
-      ...res.warnings.map((w) => `<div class="warn-row">${esc(w)}</div>`),
-      ...res.tips.map((t) => `<div class="dropoff-note">${esc(t)}</div>`),
+      ...res.warnings.map(
+        (w) =>
+          `<div class="note-line note-warn"><span class="inline-icon">${ICONS.alert}</span><span>${esc(
+            stripLeadingEmoji(w)
+          )}</span></div>`
+      ),
+      ...res.tips.map(
+        (t) =>
+          `<div class="note-line note-info"><span class="inline-icon">${ICONS.car}</span><span>${esc(
+            stripLeadingEmoji(t)
+          )}</span></div>`
+      ),
     ].join("");
     routeNotesEl.innerHTML = notesHtml;
   } catch (err) {
@@ -801,11 +847,11 @@ function wireRouteControls(): void {
 function wireOpenDataModal(): void {
   document.getElementById("open-data-btn")?.addEventListener("click", async () => {
     openDataModal.classList.remove("hidden");
-    changelogList.textContent = "Загружаем публичный журнал правок...";
+    changelogList.textContent = "Загружаем публичный журнал...";
     try {
       const entries = await fetchChangelog();
       if (!entries.length) {
-        changelogList.innerHTML = `<div class="muted">Пока нет записей в журнале.</div>`;
+        changelogList.innerHTML = `<div class="muted" style="padding:10px">Журнал пуст.</div>`;
         return;
       }
       changelogList.innerHTML = entries
@@ -822,7 +868,7 @@ function wireOpenDataModal(): void {
         )
         .join("");
     } catch (err) {
-      changelogList.textContent = `Ошибка загрузки журнала: ${String(err)}`;
+      changelogList.textContent = `Ошибка загрузки: ${String(err)}`;
     }
   });
 
@@ -862,10 +908,10 @@ function initShowcaseBoundaryLayer(): void {
     type: "line",
     source: "showcase-bbox",
     paint: {
-      "line-color": "#10B981",
-      "line-width": 2,
+      "line-color": "#FFFFFF",
+      "line-width": 1.2,
       "line-dasharray": [4, 4],
-      "line-opacity": 0.45,
+      "line-opacity": 0.22,
     },
   });
 }
@@ -889,16 +935,16 @@ function addMapLayers(
   map.addSource("route-drive", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
   map.addSource("route-walk", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
 
-  // 0. Last-mile courtyard driveways & pedestrian walkways (drawn under buildings)
+  // 0. Last-mile courtyard driveways & pedestrian walkways
   map.addLayer({
     id: "layer-ways-driveway",
     type: "line",
     source: "ways",
     filter: ["==", ["get", "category"], "driveway"],
     paint: {
-      "line-color": "#94A3B8",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 1.2, 17, 3.2],
-      "line-opacity": 0.55,
+      "line-color": "#7A8694",
+      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 1, 17, 2.6],
+      "line-opacity": 0.42,
     },
   });
 
@@ -908,14 +954,14 @@ function addMapLayers(
     source: "ways",
     filter: ["==", ["get", "category"], "footway"],
     paint: {
-      "line-color": "#2DD4BF",
-      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.9, 17, 2.2],
-      "line-dasharray": [2.5, 2],
-      "line-opacity": 0.65,
+      "line-color": "#5EEAD4",
+      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.8, 17, 1.8],
+      "line-dasharray": [2.5, 2.5],
+      "line-opacity": 0.45,
     },
   });
 
-  // 1. Grey OSM baseline buildings
+  // 1. Matte architectural carbon-grey OSM baseline buildings
   map.addLayer({
     id: "buildings-osm-grey",
     type: "fill-extrusion",
@@ -927,29 +973,29 @@ function addMapLayers(
         ["linear"],
         ["get", "osm_height"],
         6,
-        "#384454",
+        "#252830",
         25,
-        "#475569",
+        "#2E323C",
         60,
-        "#58677C",
+        "#383D49",
       ],
       "fill-extrusion-height": ["get", "osm_height"],
       "fill-extrusion-base": 0,
-      "fill-extrusion-opacity": 0.86,
+      "fill-extrusion-opacity": 0.9,
       "fill-extrusion-vertical-gradient": true,
     },
   });
 
-  // 2. Digitized building footprint glow
+  // 2. Subtle hairline base outline for digitized buildings (no neon glow)
   map.addLayer({
-    id: "buildings-digitized-glow",
+    id: "buildings-digitized-outline",
     type: "line",
     source: "buildings",
     filter: ["==", ["get", "is_digitized"], true],
     paint: {
-      "line-color": "#10B981",
-      "line-width": 2.5,
-      "line-opacity": 0.85,
+      "line-color": "#FFFFFF",
+      "line-width": 1.2,
+      "line-opacity": 0.28,
     },
   });
 
@@ -997,28 +1043,28 @@ function addMapLayers(
     },
   });
 
-  // 6. Selected building highlight
+  // 6. Selected building crisp white outline
   map.addLayer({
     id: "buildings-selected-outline",
     type: "line",
     source: "buildings",
     filter: ["==", ["get", "osm_id"], "__none__"],
     paint: {
-      "line-color": "#34D399",
-      "line-width": 4,
+      "line-color": "#FFFFFF",
+      "line-width": 2.6,
     },
   });
 
-  // 7. Entrances layer (exact + OSM)
+  // 7. Entrances layer
   map.addLayer({
     id: "layer-entrances",
     type: "circle",
     source: "entrances",
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3.5, 17, 7.5],
-      "circle-color": "#10B981",
-      "circle-stroke-color": "#052E16",
-      "circle-stroke-width": 2,
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3, 17, 6.5],
+      "circle-color": "#34C77B",
+      "circle-stroke-color": "#0C0D0F",
+      "circle-stroke-width": 1.6,
     },
   });
 
@@ -1028,40 +1074,40 @@ function addMapLayers(
     type: "circle",
     source: "barriers",
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3, 17, 6.5],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.6, 17, 5.5],
       "circle-color": [
         "match",
         ["get", "access"],
         "delivery_ok",
-        "#38BDF8",
+        "#4DA3FF",
         "private",
-        "#EF4444",
-        "#F59E0B",
+        "#E05252",
+        "#E5953A",
       ],
-      "circle-stroke-color": "#1E1B18",
-      "circle-stroke-width": 1.6,
+      "circle-stroke-color": "#0C0D0F",
+      "circle-stroke-width": 1.4,
     },
   });
 
-  // 9. Exact Drop-offs & Pedestrian Passages / Arches
+  // 9. Exact Drop-offs & Pedestrian Passages
   map.addLayer({
     id: "layer-last_mile",
     type: "circle",
     source: "last_mile",
     filter: ["in", ["get", "kind"], ["literal", ["dropoff", "passage"]]],
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 4, 17, 8],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3.5, 17, 7],
       "circle-color": [
         "match",
         ["get", "kind"],
         "dropoff",
-        "#06B6D4",
+        "#4DA3FF",
         "passage",
-        "#A855F7",
-        "#C084FC",
+        "#C4B5FD",
+        "#94A3B8",
       ],
       "circle-stroke-color": "#FFFFFF",
-      "circle-stroke-width": 2,
+      "circle-stroke-width": 1.6,
     },
   });
 
@@ -1071,23 +1117,23 @@ function addMapLayers(
     type: "circle",
     source: "pois",
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.5, 17, 5.2],
-      "circle-color": "#38BDF8",
-      "circle-stroke-color": "#082032",
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2.2, 17, 4.5],
+      "circle-color": "#CBD5E1",
+      "circle-stroke-color": "#0C0D0F",
       "circle-stroke-width": 1.2,
     },
   });
 
-  // 11. Active Door-to-Door Route: Car leg (solid sky glow) + Pedestrian tail (dashed emerald)
+  // 11. Active Door-to-Door Route: Car leg + Pedestrian tail
   map.addLayer({
     id: "route-drive-casing",
     type: "line",
     source: "route-drive",
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
-      "line-color": "#0369A1",
-      "line-width": 9,
-      "line-opacity": 0.45,
+      "line-color": "#0C0D0F",
+      "line-width": 8,
+      "line-opacity": 0.65,
     },
   });
   map.addLayer({
@@ -1096,8 +1142,8 @@ function addMapLayers(
     source: "route-drive",
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
-      "line-color": "#38BDF8",
-      "line-width": 4.5,
+      "line-color": "#4DA3FF",
+      "line-width": 4.2,
       "line-opacity": 0.96,
     },
   });
@@ -1107,8 +1153,8 @@ function addMapLayers(
     source: "route-walk",
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
-      "line-color": "#34D399",
-      "line-width": 4,
+      "line-color": "#34C77B",
+      "line-width": 3.6,
       "line-dasharray": [1.5, 1.8],
       "line-opacity": 0.98,
     },
@@ -1120,29 +1166,22 @@ function addMapLayers(
     "buildings-ground-floor",
     "buildings-osm-grey",
   ];
+  const pointLayers = ["layer-last_mile", "layer-entrances", "layer-barriers"];
 
-  for (const lid of interactiveLayers) {
+  for (const lid of [...interactiveLayers, ...pointLayers]) {
     map.on("mouseenter", lid, () => {
-      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "pointer";
+      if (!capture.isPickMode() && !pinPickMode && !routeOriginPickMode) {
+        map.getCanvas().style.cursor = "pointer";
+      }
     });
     map.on("mouseleave", lid, () => {
-      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "";
-    });
-  }
-
-  // Click popup on last-mile pins (entrances / barriers / dropoffs / passages)
-  const pointLayers = ["layer-last_mile", "layer-entrances", "layer-barriers"];
-  for (const pl of pointLayers) {
-    map.on("mouseenter", pl, () => {
-      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "pointer";
-    });
-    map.on("mouseleave", pl, () => {
-      if (!capture.isPickMode() && !pinPickMode) map.getCanvas().style.cursor = "";
+      if (!capture.isPickMode() && !pinPickMode && !routeOriginPickMode) {
+        map.getCanvas().style.cursor = "";
+      }
     });
   }
 
   map.on("click", (ev) => {
-    // Mode 0: Picking custom route origin ("Откуда")
     if (routeOriginPickMode) {
       routeOrigin = [ev.lngLat.lng, ev.lngLat.lat];
       userCoords = null;
@@ -1151,7 +1190,6 @@ function addMapLayers(
       return;
     }
 
-    // Mode 1: Placing exact last-mile point (anywhere: wall, driveway, gate, arch)
     if (pinPickMode) {
       const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
       const linkedOsm = hits[0]?.properties?.osm_id ? String(hits[0].properties.osm_id) : null;
@@ -1161,7 +1199,6 @@ function addMapLayers(
       return;
     }
 
-    // Mode 2: Picking building for 3D video capture
     if (capture.isPickMode()) {
       const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
       const top = hits[0];
@@ -1174,19 +1211,18 @@ function addMapLayers(
       return;
     }
 
-    // Check point click first for instant courier tooltip
     const pinHits = map.queryRenderedFeatures(ev.point, { layers: pointLayers });
     if (pinHits.length) {
       const props = pinHits[0].properties || {};
       const coords = (pinHits[0].geometry as GeoJSON.Point).coordinates as [number, number];
       const title =
         props.kind === "dropoff"
-          ? `🚕 Высадка авто${props.ref ? `: ${props.ref}` : ""}`
+          ? `Высадка авто${props.ref ? ` · ${props.ref}` : ""}`
           : props.kind === "passage"
-          ? `🚶 Проход / калитка${props.ref ? `: ${props.ref}` : ""}`
+          ? `Пеший проход${props.ref ? ` · ${props.ref}` : ""}`
           : props.entrance
-          ? `🚪 Подъезд ${props.ref || "?"}${props.flats ? ` (кв. ${props.flats})` : ""}`
-          : `🚧 Шлагбаум / ворота${props.name ? `: ${props.name}` : ""}`;
+          ? `Подъезд ${props.ref || "?"}${props.flats ? ` (кв. ${props.flats})` : ""}`
+          : `Шлагбаум / ворота${props.name ? ` · ${props.name}` : ""}`;
       const details = [
         props.access ? `Доступ: ${props.access}` : "",
         props.side ? `Сторона: ${props.side}` : "",
@@ -1195,7 +1231,7 @@ function addMapLayers(
         .filter(Boolean)
         .join(" · ");
 
-      new maplibregl.Popup({ closeButton: true, maxWidth: "280px" })
+      new maplibregl.Popup({ closeButton: true, maxWidth: "260px" })
         .setLngLat(coords)
         .setHTML(
           `<div class="map-popup"><strong>${esc(title)}</strong>${
@@ -1209,7 +1245,6 @@ function addMapLayers(
       return;
     }
 
-    // Otherwise inspect clicked building
     const hits = map.queryRenderedFeatures(ev.point, { layers: interactiveLayers });
     const top = hits[0];
     if (!top) return;
@@ -1242,14 +1277,16 @@ async function reloadAllData(): Promise<void> {
 
   const covText = document.getElementById("coverage-text")!;
   const covFill = document.getElementById("coverage-fill")!;
-  const vlmBadge = document.getElementById("vlm-badge")!;
+  const vlmBadge = document.getElementById("vlm-badge");
   const lmCount = stats.community_added.total_last_mile_points || 0;
-  covText.textContent = `3D: ${stats.digitized_buildings}/${stats.total_buildings} · Точек логистики: +${lmCount} · Проездов OSM: ${
+  covText.textContent = `3D ${stats.digitized_buildings}/${stats.total_buildings} · точки +${lmCount} · проезды ${
     (stats.osm_baseline as { ways?: number }).ways || 0
   }`;
   covFill.style.width = `${Math.max(3, stats.coverage_pct)}%`;
-  vlmBadge.textContent =
-    health.vlm_mode === "local_color_fallback" ? "VLM: локальный" : `VLM: ${health.vlm_mode}`;
+  if (vlmBadge) {
+    vlmBadge.textContent =
+      health.vlm_mode === "local_color_fallback" ? "VLM: локальный" : health.vlm_mode;
+  }
 
   if (map.getSource("buildings")) {
     (map.getSource("buildings") as maplibregl.GeoJSONSource).setData(
@@ -1273,11 +1310,34 @@ function wireHudControls(): void {
   document.getElementById("mode-before")?.addEventListener("click", () => setViewMode("before"));
   document.getElementById("mode-after")?.addEventListener("click", () => setViewMode("after"));
 
-  document.querySelectorAll<HTMLButtonElement>(".chip[data-layer]").forEach((btn) => {
+  const layersBtn = document.getElementById("layers-toggle-btn")!;
+  const layersPopover = document.getElementById("layers-popover")!;
+  const layersCount = document.getElementById("layers-count")!;
+
+  layersBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const isHidden = layersPopover.classList.toggle("hidden");
+    layersBtn.setAttribute("aria-expanded", String(!isHidden));
+  });
+
+  document.addEventListener("click", (ev) => {
+    if (!(ev.target as HTMLElement).closest(".layers-menu-wrap")) {
+      layersPopover.classList.add("hidden");
+      layersBtn.setAttribute("aria-expanded", "false");
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".layer-row[data-layer]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.dataset.layer as keyof typeof layerState;
       layerState[key] = !layerState[key];
       btn.classList.toggle("active", layerState[key]);
+      const checkEl = btn.querySelector(".row-check");
+      if (checkEl) checkEl.textContent = layerState[key] ? "Вкл" : "Выкл";
+
+      const activeTotal = Object.values(layerState).filter(Boolean).length;
+      layersCount.textContent = String(activeTotal);
+
       const vis = layerState[key] ? "visible" : "none";
       if (key === "ways") {
         if (map.getLayer("layer-ways-driveway")) map.setLayoutProperty("layer-ways-driveway", "visibility", vis);
@@ -1293,7 +1353,7 @@ function wireHudControls(): void {
     btn.addEventListener("click", () => {
       const target = btn.dataset.fly!;
       if (target === "overview") {
-        map.flyTo({ center: ASTANA_CENTER, zoom: 15.1, pitch: 58, bearing: -22, duration: 900 });
+        map.flyTo({ center: ASTANA_CENTER, zoom: 15.1, pitch: 56, bearing: -20, duration: 900 });
         return;
       }
       selectBuildingById(target, true, true);
@@ -1323,7 +1383,7 @@ function bootstrap(): void {
   map.on("load", () => {
     void reloadAllData().catch((err) => {
       const covText = document.getElementById("coverage-text")!;
-      covText.textContent = `Не удалось подключиться к API: ${String(err)}`;
+      covText.textContent = `Ошибка API: ${String(err)}`;
     });
   });
 }

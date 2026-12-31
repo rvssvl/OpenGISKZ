@@ -112,13 +112,13 @@ export class CaptureController {
     this.selectedOsmId = osmId;
     this.selectedLabel = label;
     this.selectedTargetEl.classList.remove("hidden");
-    this.selectedTargetEl.innerHTML = `
+      this.selectedTargetEl.innerHTML = `
       <div>
-        <div class="target-kicker">Выбранный дом для привязки</div>
+        <div class="target-kicker">Выбранный дом</div>
         <strong>${this.escape(label)}</strong>
-        <span class="muted"> (${this.escape(osmId)})</span>
+        <span class="muted mono-text"> · ${this.escape(osmId)}</span>
       </div>
-      <span class="badge-ok">✓ Привязан</span>
+      <span class="badge-ok">Привязан</span>
     `;
     this.syncSubmitEnabled();
   }
@@ -176,7 +176,7 @@ export class CaptureController {
       btn.className = "nearest-item";
       btn.innerHTML = `
         <span><strong>${this.escape(c.label)}</strong></span>
-        <span class="muted">${c.distance_m} м ${c.is_digitized ? "· 3D ✓" : "· серый"}</span>
+        <span class="muted mono-text">${c.distance_m} м · ${c.is_digitized ? "3D" : "OSM"}</span>
       `;
       btn.addEventListener("click", () => {
         this.setSelectedBuilding(c.osm_id, c.label);
@@ -254,17 +254,17 @@ export class CaptureController {
     this.jobResult.classList.remove("hidden");
     this.jobResult.innerHTML = `
       <div class="success-banner">
-        <strong>Дом обновлён в 3D!</strong>
-        <p class="muted">${this.escape(p?.meta.summary_ru || "Паспорт сохранён и применён к 3D-карте.")}</p>
+        <strong>Дом обновлён в 3D</strong>
+        <p class="muted">${this.escape(p?.meta.summary_ru || "Паспорт сохранён и применён к карте.")}</p>
         <div class="swatch-row">
-          <span class="swatch-chip"><i style="background:${p?.facade.primary_color || "#ccc"}"></i>Фасад ${p?.facade.primary_color || ""}</span>
+          <span class="swatch-chip"><i style="background:${p?.facade.primary_color || "#ccc"}"></i>${p?.facade.primary_color || ""}</span>
           <span class="swatch-chip"><i style="background:${p?.facade.accent_color || "#666"}"></i>Акцент</span>
           <span class="swatch-chip">${p?.levels || "?"} эт. · ${p?.facade.material || ""}</span>
         </div>
         ${
           job.card_url
-            ? `<div class="result-actions">
-                <button id="open-generated-card" class="btn-primary btn-sm" type="button">Открыть карточку «Было → Стало»</button>
+            ? `<div class="two-col">
+                <button id="open-generated-card" class="btn-primary btn-sm" type="button">Карточка «Было → Стало»</button>
                 <a class="btn-secondary btn-sm" href="${job.card_url}" download="opengiskz-${job.job_id}.png">Скачать PNG</a>
                </div>`
             : ""
