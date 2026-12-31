@@ -13,6 +13,7 @@ frontend/dist/
 # Environment & local runtime data
 .env
 backend/.env
+bot/.env
 data/opengiskz.db
 data/uploads/
 data/cards/

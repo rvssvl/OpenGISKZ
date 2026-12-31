@@ -15,6 +15,7 @@ from .schemas import (
     BuildingPassport,
     CaptureJobStatus,
     ChangelogEntry,
+    ContributorTrust,
     LastMilePoint,
     LastMilePointCreate,
     PassportVersion,
@@ -164,13 +165,33 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS pending_submissions (
                     submission_id TEXT PRIMARY KEY,
-                    osm_id TEXT NOT NULL,
+                    submission_type TEXT NOT NULL DEFAULT 'building',
+                    osm_id TEXT,
                     status TEXT NOT NULL,
-                    passport_json TEXT NOT NULL,
+                    passport_json TEXT,
+                    last_mile_json TEXT,
                     validation_json TEXT NOT NULL,
                     contributor TEXT NOT NULL,
+                    contributor_id TEXT,
                     created_at TEXT NOT NULL,
                     reviewed_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS contributor_trust (
+                    contributor_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    approved_count INTEGER NOT NULL DEFAULT 0,
+                    rejected_count INTEGER NOT NULL DEFAULT 0,
+                    trust_level INTEGER NOT NULL DEFAULT 0,
+                    is_banned INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS capture_queue (
+                    job_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    contributor_id TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS frame_hashes (
                     phash TEXT NOT NULL,
@@ -179,6 +200,14 @@ class Store:
                 );
                 """
             )
+            # Lightweight migrations for existing local SQLite DBs
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(pending_submissions)").fetchall()}
+            if "submission_type" not in cols:
+                conn.execute("ALTER TABLE pending_submissions ADD COLUMN submission_type TEXT NOT NULL DEFAULT 'building'")
+            if "last_mile_json" not in cols:
+                conn.execute("ALTER TABLE pending_submissions ADD COLUMN last_mile_json TEXT")
+            if "contributor_id" not in cols:
+                conn.execute("ALTER TABLE pending_submissions ADD COLUMN contributor_id TEXT")
 
     def _log_change(
         self,
@@ -329,17 +358,37 @@ class Store:
         return restored
 
     def save_pending_submission(
-        self, passport: BuildingPassport, validation: ValidationReport
+        self,
+        passport: BuildingPassport | None = None,
+        validation: ValidationReport | None = None,
+        *,
+        last_mile_point: LastMilePoint | None = None,
+        contributor_id: str | None = None,
     ) -> PendingSubmission:
+        assert validation is not None
+        sub_type = "last_mile" if last_mile_point is not None else "building"
+        osm_id = (
+            last_mile_point.osm_id
+            if last_mile_point is not None
+            else (passport.osm_id if passport else None)
+        )
+        contributor = (
+            last_mile_point.contributor
+            if last_mile_point is not None
+            else (passport.meta.contributor if passport else "Участник")
+        )
         sub_id = f"sub_{uuid.uuid4().hex[:10]}"
         now = utc_now_iso()
         sub = PendingSubmission(
             submission_id=sub_id,
-            osm_id=passport.osm_id,
+            submission_type=sub_type,  # type: ignore[arg-type]
+            osm_id=osm_id,
             status="pending_review",
             passport=passport,
+            last_mile_point=last_mile_point,
             validation=validation,
-            contributor=passport.meta.contributor,
+            contributor=contributor,
+            contributor_id=contributor_id,
             created_at=now,
             reviewed_at=None,
         )
@@ -347,16 +396,20 @@ class Store:
             conn.execute(
                 """
                 INSERT INTO pending_submissions
-                    (submission_id, osm_id, status, passport_json, validation_json, contributor, created_at, reviewed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (submission_id, submission_type, osm_id, status, passport_json, last_mile_json,
+                     validation_json, contributor, contributor_id, created_at, reviewed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sub.submission_id,
+                    sub.submission_type,
                     sub.osm_id,
                     sub.status,
-                    passport.model_dump_json(),
+                    passport.model_dump_json() if passport else None,
+                    last_mile_point.model_dump_json() if last_mile_point else None,
                     validation.model_dump_json(),
                     sub.contributor,
+                    contributor_id,
                     sub.created_at,
                     None,
                 ),
@@ -365,9 +418,13 @@ class Store:
                 conn,
                 action="submission_queued",
                 osm_id=sub.osm_id,
-                summary=f"Заявка {sub.submission_id} отправлена на проверку комьюнити: {'; '.join(validation.reasons)[:120]}",
+                summary=f"Заявка {sub.submission_id} ({sub_type}) на проверке: {'; '.join(validation.reasons)[:120]}",
                 contributor=sub.contributor,
-                source=passport.meta.source,
+                source=(
+                    last_mile_point.source
+                    if last_mile_point is not None
+                    else (passport.meta.source if passport else "web")
+                ),
                 created_at=now,
             )
         return sub
@@ -383,19 +440,35 @@ class Store:
                 rows = conn.execute(
                     "SELECT * FROM pending_submissions ORDER BY created_at DESC LIMIT 50"
                 ).fetchall()
-        return [
-            PendingSubmission(
-                submission_id=r["submission_id"],
-                osm_id=r["osm_id"],
-                status=r["status"],
-                passport=BuildingPassport.model_validate_json(r["passport_json"]),
-                validation=ValidationReport.model_validate_json(r["validation_json"]),
-                contributor=r["contributor"],
-                created_at=r["created_at"],
-                reviewed_at=r["reviewed_at"],
+        out: list[PendingSubmission] = []
+        for r in rows:
+            sub_type = r["submission_type"] if "submission_type" in r.keys() and r["submission_type"] else "building"
+            passport = (
+                BuildingPassport.model_validate_json(r["passport_json"])
+                if r["passport_json"]
+                else None
             )
-            for r in rows
-        ]
+            lm_pt = (
+                LastMilePoint.model_validate_json(r["last_mile_json"])
+                if "last_mile_json" in r.keys() and r["last_mile_json"]
+                else None
+            )
+            out.append(
+                PendingSubmission(
+                    submission_id=r["submission_id"],
+                    submission_type=sub_type,
+                    osm_id=r["osm_id"],
+                    status=r["status"],
+                    passport=passport,
+                    last_mile_point=lm_pt,
+                    validation=ValidationReport.model_validate_json(r["validation_json"]),
+                    contributor=r["contributor"],
+                    contributor_id=r["contributor_id"] if "contributor_id" in r.keys() else None,
+                    created_at=r["created_at"],
+                    reviewed_at=r["reviewed_at"],
+                )
+            )
+        return out
 
     def review_pending_submission(
         self, submission_id: str, approve: bool, reviewer: str = "Комьюнити-модератор"
@@ -407,17 +480,38 @@ class Store:
         if not row:
             return None
 
-        passport = BuildingPassport.model_validate_json(row["passport_json"])
+        sub_type = row["submission_type"] if "submission_type" in row.keys() and row["submission_type"] else "building"
+        passport = (
+            BuildingPassport.model_validate_json(row["passport_json"])
+            if row["passport_json"]
+            else None
+        )
+        lm_pt = (
+            LastMilePoint.model_validate_json(row["last_mile_json"])
+            if "last_mile_json" in row.keys() and row["last_mile_json"]
+            else None
+        )
         validation = ValidationReport.model_validate_json(row["validation_json"])
+        contributor_id = row["contributor_id"] if "contributor_id" in row.keys() else None
         now = utc_now_iso()
         new_status = "approved" if approve else "rejected"
 
         if approve:
-            passport.meta.verification_status = "verified"
             validation.status = "verified"
-            passport.meta.validation = validation
-            passport.meta.updated_at = now
-            self.save_passport(passport)
+            if sub_type == "building" and passport is not None:
+                passport.meta.verification_status = "verified"
+                passport.meta.validation = validation
+                passport.meta.updated_at = now
+                self.save_passport(passport)
+            elif sub_type == "last_mile" and lm_pt is not None:
+                self.save_existing_last_mile_point(lm_pt, frame_phash=validation.frame_phash)
+
+        if contributor_id:
+            self.record_contributor_outcome(
+                contributor_id=contributor_id,
+                display_name=row["contributor"],
+                approved=approve,
+            )
 
         with self._conn() as conn:
             conn.execute(
@@ -427,8 +521,8 @@ class Store:
             self._log_change(
                 conn,
                 action=f"submission_{new_status}",
-                osm_id=passport.osm_id,
-                summary=f"Заявка {submission_id} {'одобрена и опубликована в 3D' if approve else 'отклонена'}",
+                osm_id=row["osm_id"],
+                summary=f"Заявка {submission_id} ({sub_type}) {'одобрена и опубликована' if approve else 'отклонена'}",
                 contributor=reviewer,
                 source="moderation",
                 created_at=now,
@@ -436,14 +530,171 @@ class Store:
 
         return PendingSubmission(
             submission_id=submission_id,
-            osm_id=passport.osm_id,
+            submission_type=sub_type,
+            osm_id=row["osm_id"],
             status=new_status,  # type: ignore[arg-type]
             passport=passport,
+            last_mile_point=lm_pt,
             validation=validation,
             contributor=row["contributor"],
+            contributor_id=contributor_id,
             created_at=row["created_at"],
             reviewed_at=now,
         )
+
+    def save_existing_last_mile_point(
+        self, point: LastMilePoint, *, frame_phash: str | None = None
+    ) -> LastMilePoint:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO last_mile_points (id, point_json, kind, osm_id, contributor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (point.id, point.model_dump_json(), point.kind, point.osm_id, point.contributor, point.created_at),
+            )
+            self._log_change(
+                conn,
+                action="last_mile_added",
+                osm_id=point.osm_id,
+                summary=f"Опубликована точка последней мили ({point.kind}): {point.ref or point.note or point.id}",
+                contributor=point.contributor,
+                source=point.source,
+                created_at=utc_now_iso(),
+            )
+            if frame_phash:
+                conn.execute(
+                    "INSERT INTO frame_hashes (phash, osm_id, created_at) VALUES (?, ?, ?)",
+                    (frame_phash, point.osm_id or point.id, utc_now_iso()),
+                )
+        return point
+
+    # ---------- Contributor Trust Tiers ----------
+
+    def get_contributor_trust(self, contributor_id: str, display_name: str = "Участник") -> ContributorTrust:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM contributor_trust WHERE contributor_id = ?", (contributor_id,)
+            ).fetchone()
+        if not row:
+            return ContributorTrust(
+                contributor_id=contributor_id,
+                display_name=display_name,
+                approved_count=0,
+                rejected_count=0,
+                trust_level=0,
+                is_banned=False,
+                updated_at=utc_now_iso(),
+            )
+        return ContributorTrust(
+            contributor_id=row["contributor_id"],
+            display_name=row["display_name"],
+            approved_count=int(row["approved_count"]),
+            rejected_count=int(row["rejected_count"]),
+            trust_level=int(row["trust_level"]),
+            is_banned=bool(row["is_banned"]),
+            updated_at=row["updated_at"],
+        )
+
+    def record_contributor_outcome(
+        self, contributor_id: str, display_name: str, approved: bool
+    ) -> ContributorTrust:
+        cur = self.get_contributor_trust(contributor_id, display_name)
+        approved_c = cur.approved_count + (1 if approved else 0)
+        rejected_c = cur.rejected_count + (0 if approved else 1)
+        trust_lvl = 1 if approved_c >= settings.trusted_approvals_threshold else 0
+        is_banned = cur.is_banned or (rejected_c >= 5 and approved_c == 0)
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO contributor_trust
+                    (contributor_id, display_name, approved_count, rejected_count, trust_level, is_banned, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(contributor_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    approved_count = excluded.approved_count,
+                    rejected_count = excluded.rejected_count,
+                    trust_level = excluded.trust_level,
+                    is_banned = excluded.is_banned,
+                    updated_at = excluded.updated_at
+                """,
+                (contributor_id, display_name, approved_c, rejected_c, trust_lvl, int(is_banned), now),
+            )
+        return ContributorTrust(
+            contributor_id=contributor_id,
+            display_name=display_name,
+            approved_count=approved_c,
+            rejected_count=rejected_c,
+            trust_level=trust_lvl,
+            is_banned=is_banned,
+            updated_at=now,
+        )
+
+    # ---------- Durable Capture Queue ----------
+
+    def enqueue_capture(self, job_id: str, contributor_id: str, payload: dict[str, Any]) -> int:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO capture_queue (job_id, payload_json, contributor_id, state, created_at, updated_at)
+                VALUES (?, ?, ?, 'queued', ?, ?)
+                """,
+                (job_id, json.dumps(payload, ensure_ascii=False), contributor_id, now, now),
+            )
+            pos = conn.execute(
+                "SELECT COUNT(*) AS c FROM capture_queue WHERE state IN ('queued', 'running')"
+            ).fetchone()["c"]
+        return int(pos)
+
+    def count_active_queued_for_user(self, contributor_id: str) -> int:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM capture_queue WHERE contributor_id = ? AND state IN ('queued', 'running')",
+                (contributor_id,),
+            ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def claim_next_queued_capture(self) -> tuple[str, dict[str, Any]] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT job_id, payload_json FROM capture_queue WHERE state = 'queued' ORDER BY rowid ASC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE capture_queue SET state = 'running', updated_at = ? WHERE job_id = ?",
+                (utc_now_iso(), row["job_id"]),
+            )
+            return str(row["job_id"]), json.loads(row["payload_json"])
+
+    def complete_queued_capture(self, job_id: str, state: str = "done") -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE capture_queue SET state = ?, updated_at = ? WHERE job_id = ?",
+                (state, utc_now_iso(), job_id),
+            )
+
+    def recover_stuck_queue_items(self) -> int:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE capture_queue SET state = 'queued', updated_at = ? WHERE state = 'running'",
+                (utc_now_iso(),),
+            )
+            return cur.rowcount
+
+    def queue_stats(self) -> dict[str, int]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT state, COUNT(*) AS c FROM capture_queue GROUP BY state"
+            ).fetchall()
+        counts = {r["state"]: int(r["c"]) for r in rows}
+        return {
+            "queued": counts.get("queued", 0),
+            "running": counts.get("running", 0),
+            "done": counts.get("done", 0),
+        }
 
     def add_last_mile_point(self, payload: LastMilePointCreate) -> LastMilePoint:
         osm_id = (payload.osm_id or "").strip() or None
@@ -475,6 +726,7 @@ class Store:
             "dropoff": "точка высадки авто",
             "passage": "пеший проход/калитка",
             "business_entry": "вход в организацию",
+            "driveway_note": "заезд/проезд/дорога",
         }[point.kind]
         ref_part = f" «{point.ref}»" if point.ref else ""
         flats_part = f" (кв. {point.flats})" if point.flats else ""
@@ -1067,6 +1319,15 @@ class Store:
             elif pt.kind == "dropoff":
                 tags["amenity"] = "taxi"
                 tags["opengiskz:role"] = "dropoff"
+                if pt.ref:
+                    tags["description"] = pt.ref
+            elif pt.kind == "driveway_note":
+                if pt.access == "blocked":
+                    tags["barrier"] = "block"
+                    tags["motor_vehicle"] = "no"
+                else:
+                    tags["opengiskz:role"] = "driveway_note"
+                    tags["access"] = pt.access
                 if pt.ref:
                     tags["description"] = pt.ref
 

@@ -43,6 +43,29 @@ services:
     networks:
       - internal
 
+  # Optional Telegram community intake & moderation bot:
+  # Run with: docker compose --profile bot up -d
+  bot:
+    build:
+      context: .
+      dockerfile: bot/Dockerfile
+    profiles: ["bot"]
+    restart: unless-stopped
+    env_file:
+      - ./bot/.env
+    environment:
+      - OPENGISKZ_API_URL=http://backend:8000
+    depends_on:
+      - backend
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    networks:
+      - internal
+
   # Optional zero-open-port exposure via Cloudflare Tunnel:
   # Run with: CLOUDFLARE_TUNNEL_TOKEN=... docker compose --profile tunnel up -d
   cloudflared:

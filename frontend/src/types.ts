@@ -113,7 +113,13 @@ export interface BuildingProps {
   last_mile_points?: LastMilePoint[];
 }
 
-export type LastMileKind = "entrance" | "barrier" | "dropoff" | "passage" | "business_entry";
+export type LastMileKind =
+  | "entrance"
+  | "barrier"
+  | "dropoff"
+  | "passage"
+  | "business_entry"
+  | "driveway_note";
 
 export interface LastMilePoint {
   id: string;
@@ -123,11 +129,13 @@ export interface LastMilePoint {
   osm_id?: string | null;
   ref: string;
   flats?: string | null;
-  access: "yes" | "delivery_ok" | "customers" | "private" | "no_cars";
+  access: "yes" | "delivery_ok" | "customers" | "private" | "no_cars" | "blocked";
   side: "courtyard" | "street" | "stylobate" | "unknown";
   has_ramp?: boolean | null;
   note?: string | null;
   contributor: string;
+  preview_url?: string | null;
+  source?: string;
   created_at: string;
 }
 

@@ -382,4 +382,52 @@ def test_last_mile_door_to_door_routing() -> None:
     assert fdata["summary"]["walk_distance_m"] > 50
 
 
+def test_last_mile_photo_note_queue_moderation_and_trust_tiers() -> None:
+    # Distinct street-like image for newcomer Telegram user
+    img = Image.new("RGB", (460, 320), (110, 118, 128))
+    for y in range(140, 175):
+        for x in range(40, 420):
+            img.putpixel((x, y), (220, 45, 45) if (x // 24) % 2 == 0 else (245, 245, 245))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+
+    # 1. Newcomer (tg:9001, trust_level=0) sends street barrier photo + Russian note
+    r = client.post(
+        "/api/capture",
+        data={
+            "capture_kind": "last_mile",
+            "lat": "51.12645",
+            "lon": "71.42240",
+            "contributor": "@courier_astana",
+            "contributor_id": "tg:9001",
+            "note": "Шлагбаум закрыт для чужих авто, объезд со стороны Сауран",
+        },
+        files={"file": ("barrier.jpg", buf.getvalue(), "image/jpeg")},
+    )
+    assert r.status_code == 200
+    job = client.get(f"/api/jobs/{r.json()['job_id']}").json()
+    assert job["capture_kind"] == "last_mile"
+    # Newcomer contribution is safely routed to peer-review moderation queue
+    assert job["status"] == "pending_review", f"Expected pending_review, got {job}"
+    assert job["last_mile_point"]["kind"] == "barrier"
+    assert job["last_mile_point"]["access"] == "private"
+    sub_id = job["submission_id"]
+    assert sub_id
+
+    # 2. Moderator approves submission -> publishes to map & increases contributor approved_count
+    app_r = client.post(f"/api/moderation/{sub_id}/approve")
+    assert app_r.status_code == 200
+    assert app_r.json()["status"] == "approved"
+
+    trust = client.get("/api/contributors/tg:9001").json()
+    assert trust["approved_count"] == 1
+    assert trust["trust_level"] == 0
+
+    # 3. Check queue stats exposed in /api/health
+    h = client.get("/api/health").json()
+    assert "queue" in h
+    assert h["validator_version"] == "opengiskz-validator/v1.1"
+
+
+
 

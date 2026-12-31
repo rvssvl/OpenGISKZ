@@ -106,13 +106,16 @@ class LogisticsSpec(BaseModel):
 
 
 class ValidationReport(BaseModel):
-    validator_version: str = "opengiskz-validator/v1.0"
+    validator_version: str = "opengiskz-validator/v1.1"
     status: Literal["verified", "pending_review", "rejected"] = "verified"
     is_real_street_scene: bool = True
     has_third_party_watermark: bool = False
     matches_osm_context: bool = True
     suspicious_prompt_injection: bool = False
     geo_distance_m: float | None = None
+    exif_distance_m: float | None = None
+    exif_captured_at: str | None = None
+    contributor_trust_level: int = 0
     frame_phash: str | None = None
     duplicate_of_hash: str | None = None
     reasons: list[str] = Field(default_factory=list)
@@ -170,8 +173,26 @@ class VLMExtraction(BaseModel):
     anti_fake_note: str | None = None
 
 
+class LastMileVLMExtraction(BaseModel):
+    """Structured VLM extraction for street/courtyard/driveway/barrier/entrance media + note."""
+
+    kind: Literal["entrance", "barrier", "dropoff", "passage", "business_entry", "driveway_note"] = "driveway_note"
+    ref: str = Field(default="", max_length=64)
+    flats: str | None = Field(default=None, max_length=48)
+    access: Literal["yes", "delivery_ok", "customers", "private", "no_cars", "blocked"] = "yes"
+    side: Literal["courtyard", "street", "stylobate", "unknown"] = "street"
+    has_ramp: bool | None = None
+    note: str = Field(default="", max_length=240)
+    confidence: float = Field(default=0.80, ge=0.0, le=1.0)
+    is_real_street_scene: bool = True
+    has_third_party_watermark: bool = False
+    suspicious_prompt_injection: bool = False
+    anti_fake_note: str | None = None
+
+
 class CaptureJobStatus(BaseModel):
     job_id: str
+    capture_kind: Literal["building", "last_mile"] = "building"
     status: Literal[
         "queued",
         "extracting_frames",
@@ -184,10 +205,12 @@ class CaptureJobStatus(BaseModel):
         "failed",
     ]
     progress: int = Field(ge=0, le=100)
+    queue_position: int | None = None
     stage_label: str
     osm_id: str | None = None
     building_label: str | None = None
     passport: BuildingPassport | None = None
+    last_mile_point: "LastMilePoint | None" = None
     validation: ValidationReport | None = None
     submission_id: str | None = None
     card_url: str | None = None
@@ -206,34 +229,49 @@ class PassportVersion(BaseModel):
     passport: BuildingPassport
 
 
-class PendingSubmission(BaseModel):
-    submission_id: str
-    osm_id: str
-    status: Literal["pending_review", "approved", "rejected"]
-    passport: BuildingPassport
-    validation: ValidationReport
-    contributor: str
-    created_at: str
-    reviewed_at: str | None = None
-
-
 class LastMilePointCreate(BaseModel):
-    kind: Literal["entrance", "barrier", "dropoff", "passage", "business_entry"]
+    kind: Literal["entrance", "barrier", "dropoff", "passage", "business_entry", "driveway_note"]
     lat: float = Field(..., ge=-90, le=90)
     lon: float = Field(..., ge=-180, le=180)
     osm_id: str | None = None
     ref: str = Field(default="", max_length=64)
     flats: str | None = Field(default=None, max_length=48)
-    access: Literal["yes", "delivery_ok", "customers", "private", "no_cars"] = "yes"
+    access: Literal["yes", "delivery_ok", "customers", "private", "no_cars", "blocked"] = "yes"
     side: Literal["courtyard", "street", "stylobate", "unknown"] = "courtyard"
     has_ramp: bool | None = None
     note: str | None = Field(default=None, max_length=240)
     contributor: str = Field(default="Житель Астаны", max_length=64)
+    preview_url: str | None = None
+    source: str = Field(default="community_pin", max_length=32)
 
 
 class LastMilePoint(LastMilePointCreate):
     id: str
     created_at: str
+
+
+class PendingSubmission(BaseModel):
+    submission_id: str
+    submission_type: Literal["building", "last_mile"] = "building"
+    osm_id: str | None = None
+    status: Literal["pending_review", "approved", "rejected"]
+    passport: BuildingPassport | None = None
+    last_mile_point: LastMilePoint | None = None
+    validation: ValidationReport
+    contributor: str
+    contributor_id: str | None = None
+    created_at: str
+    reviewed_at: str | None = None
+
+
+class ContributorTrust(BaseModel):
+    contributor_id: str
+    display_name: str
+    approved_count: int = 0
+    rejected_count: int = 0
+    trust_level: int = 0
+    is_banned: bool = False
+    updated_at: str
 
 
 class ChangelogEntry(BaseModel):

@@ -271,6 +271,13 @@ async def compute_last_mile_route(
             for ps in passages:
                 tips.append(f"🚶 Пеший проход ({ps.ref}): {ps.note or 'свободный вход для курьеров'}")
 
+            driveway_notes = [pt for pt in lm_pts if pt.kind == "driveway_note"]
+            for dn in driveway_notes:
+                if dn.access in {"blocked", "no_cars", "private"}:
+                    warnings.append(f"🚧 {dn.ref or 'Проезд'}: {dn.note or dn.access}")
+                else:
+                    tips.append(f"🛣️ {dn.ref or 'Заезд'}: {dn.note or ''}".strip())
+
     if door_coord is None:
         if end_lat is None or end_lon is None:
             raise ValueError("Укажите target_osm_id или координаты назначения (end_lat, end_lon)")

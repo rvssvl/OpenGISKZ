@@ -14,8 +14,10 @@ OpenGISKZ is a **free, open-source, open-data 3D & last-mile logistics map** for
 - `backend/app/routing.py` — Door-to-door last-mile router (OSRM car leg to drop-off point + local OSM courtyard walkway Dijkstra tail to exact entrance door).
 - `backend/app/media.py` — `ffmpeg` sharp-frame extraction (35s / 25s timeout cap), OpenCV face/plate privacy blur, Pillow 1080×1350 "Было → Стало" PNG card generator.
 - `backend/app/vlm.py` — Pluggable VLM adapter (`gemini`, `openai`, `openrouter`, plus deterministic `local_color_fallback`).
-- `backend/app/validator.py` — Open versioned anti-fake validator (`opengiskz-validator/v1.0`): 64-bit H+V `dHash` duplicate guard, geo-distance check, prompt-injection & third-party watermark filter, OSM context check.
+- `backend/app/validator.py` — Open versioned anti-fake validator (`opengiskz-validator/v1.1`): EXIF GPS/date check, 64-bit H+V `dHash` duplicate guard, geo-distance check, prompt-injection & third-party watermark filter, contributor trust levels, OSM context check.
+- `backend/app/queue_worker.py` — Durable SQLite FIFO capture queue worker (limits concurrent `ffmpeg` + VLM jobs, supports both `building` and freeform `last_mile` road/driveway/barrier/entrance captures).
 - `backend/app/security.py` — Per-IP rate limiter, daily VLM budget cap, optional `X-Admin-Token` check.
+- `bot/bot.py` — Open-source Telegram community intake & peer-moderation bot (location + photo/video + text note -> queue -> Before/After card or Approve/Reject moderation buttons; zero hardcoded tokens).
 - `backend/tests/test_api.py` — End-to-end pytest suite.
 - `frontend/src/main.ts` — MapLibre GL JS 3D map (OpenFreeMap Dark keyless vector basemap), last-mile layers, courier search, 2-tap pin tool, door-to-door route HUD, Open Data modal.
 - `frontend/src/procedural3d.ts` — Dynamic canvas procedural facade textures for digitized buildings.

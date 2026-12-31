@@ -239,6 +239,7 @@ function kindMeta(kind: LastMileKind): { icon: string; label: string } {
     barrier: { icon: ICONS.barrier, label: "Шлагбаум" },
     dropoff: { icon: ICONS.car, label: "Высадка авто" },
     passage: { icon: ICONS.walk, label: "Калитка / проход" },
+    driveway_note: { icon: ICONS.route, label: "Заезд / дорога" },
     business_entry: { icon: ICONS.store, label: "Вход в бизнес" },
   };
   return m[kind] || { icon: ICONS.pin, label: kind };
@@ -251,6 +252,7 @@ function formatAccessRu(access: LastMilePoint["access"]): string {
     customers: "клиентам",
     private: "по пропускам",
     no_cars: "без машин",
+    blocked: "перекрыто / тупик",
   };
   return m[access] || access;
 }
@@ -471,6 +473,7 @@ function updatePinKindUI(kind: LastMileKind): void {
     barrier: { label: "Название / сторона шлагбаума", ph: "Въезд со стороны Достык", showFlats: false },
     dropoff: { label: "Ориентир точки высадки", ph: "Карман у 2-го подъезда", showFlats: false },
     passage: { label: "Описание прохода / калитки", ph: "Сквозная арка на Сауран", showFlats: false },
+    driveway_note: { label: "Ориентир заезда / перекрытия", ph: "Тупик, объезд с ул. Сауран", showFlats: false },
     business_entry: { label: "Название бизнеса на 1-м этаже", ph: "Coffee Boom", showFlats: false },
   };
   const cfg = labels[kind];
@@ -1072,12 +1075,12 @@ function attachAllLayersToMap(): void {
     },
   });
 
-  // 9. Exact Drop-offs & Pedestrian Passages
+  // 9. Exact Drop-offs, Pedestrian Passages & Driveway/Roadblock Notes
   map.addLayer({
     id: "layer-last_mile",
     type: "circle",
     source: "last_mile",
-    filter: ["in", ["get", "kind"], ["literal", ["dropoff", "passage"]]],
+    filter: ["in", ["get", "kind"], ["literal", ["dropoff", "passage", "driveway_note"]]],
     layout: { visibility: layerState.last_mile ? "visible" : "none" },
     paint: {
       "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 4, 17, 7.5],
@@ -1088,6 +1091,8 @@ function attachAllLayersToMap(): void {
         "#2563EB",
         "passage",
         "#7C3AED",
+        "driveway_note",
+        "#E11D48",
         "#64748B",
       ],
       "circle-stroke-color": "#FFFFFF",
@@ -1236,6 +1241,8 @@ function wireMapInteractions(): void {
           ? `Высадка авто${props.ref ? ` · ${props.ref}` : ""}`
           : props.kind === "passage"
           ? `Пеший проход${props.ref ? ` · ${props.ref}` : ""}`
+          : props.kind === "driveway_note"
+          ? `Заезд / проезд${props.ref ? ` · ${props.ref}` : ""}`
           : props.entrance
           ? `Подъезд ${props.ref || "?"}${props.flats ? ` (кв. ${props.flats})` : ""}`
           : `Шлагбаум / ворота${props.name ? ` · ${props.name}` : ""}`;

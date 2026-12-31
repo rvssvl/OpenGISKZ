@@ -34,8 +34,11 @@ class Settings(BaseSettings):
     max_video_duration_sec: int = 35
     max_captures_per_ip_per_hour: int = 20
     max_pins_per_ip_per_hour: int = 60
+    max_queued_per_user: int = 4
+    worker_concurrency: int = 2
     max_daily_vlm_calls: int = 200
     admin_token: str = ""  # Optional token for moderation/rollback in public deploy
+    trusted_approvals_threshold: int = 3  # Approvals needed to auto-publish without moderation
 
     data_dir: Path = DATA_DIR
     db_path: Path = DATA_DIR / "opengiskz.db"
